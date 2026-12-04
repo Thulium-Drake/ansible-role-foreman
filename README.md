@@ -9,7 +9,7 @@ This role requires the following Ansible Collections in order to work:
 
 Tested with Ansible 2.18 and higher
 
-This role supports Foreman 3.19 / Katello 4.21 and up or Red Hat Satellite 6.15 and up.
+This role supports Foreman 3.19 / Katello 4.21 and up or Red Hat Satellite 6.15 and up. When installing a system, the role assumes the system has been configured with the correct repositories (for example with `thulium_drake.general.subsciption_manager`).
 
 Other requirements on the Ansible controller:
 
