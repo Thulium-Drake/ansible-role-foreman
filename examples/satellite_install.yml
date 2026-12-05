@@ -5,12 +5,4 @@
     - name: 'Run Foreman role'
       ansible.builtin.import_role:
         name: 'foreman'
-        tasks_from: 'install_satellite.yml'
-
-- name: 'Install Satellite Capsule'
-  hosts: 'foreman_proxies'
-  tasks:
-    - name: 'Run Foreman role'
-      ansible.builtin.import_role:
-        name: 'foreman'
-        tasks_from: 'install_satellite_capsule.yml'
+        tasks_from: 'install.yml'

@@ -46,7 +46,6 @@
     tftp_proxy: "{{ network['tftp_proxy'] | default(network['smart_proxy']) }}"
     httpboot_proxy: "{{ network['httpboot_proxy'] | default(network['smart_proxy']) }}"
     template_proxy: "{{ network['template_proxy'] | default(network['smart_proxy']) }}"
-    discovery_proxy: "{{ network['discovery_proxy'] | default((network['smart_proxy'] == ansible_facts['fqdn']) | ternary(omit, network['smart_proxy'])) }}"
     state: 'present'
   loop: "{{ foreman_deploy_networks }}"
   loop_control:

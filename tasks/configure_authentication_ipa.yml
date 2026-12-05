@@ -12,11 +12,15 @@
   ansible.builtin.shell: |
     export LANG="en_US.UTF-8"
     export LC_ALL="en_US.UTF-8"
-    foreman-installer --foreman-ipa-authentication=true --detailed-exitcodes
+    {{ foreman_deploy_cli }} deploy --external-authentication {{ foreman_authentication_type }}
   register: 'installer_output'
-  changed_when: installer_output['rc'] == 2
-  failed_when: installer_output['rc'] == 1 or installer_output['rc'] >= 4
-  notify: 'Restart foreman'
-
-- name: 'Restart services'
-  ansible.builtin.meta: 'flush_handlers'
+  # foremanctl runs ansible-playbook, so the exit code follows Ansible's
+  # conventions: 0 success, 2 failed hosts, 4 unreachable or parse error,
+  # 5 invalid option. Unlike the Puppet-based installer there is no
+  # --detailed-exitcodes, changes are only reported in the PLAY RECAP.
+  failed_when: installer_output['rc'] != 0
+  changed_when: >-
+    installer_output['stdout_lines']
+    | select('search', 'ok=')
+    | select('search', 'changed=[1-9][0-9]*')
+    | length > 0

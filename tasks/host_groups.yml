@@ -36,7 +36,7 @@
                             'dns_zone': network['dns_zone'], 'smart_proxy': network['smart_proxy'],
                             'ptable': os['partitions'] | default(['Kickstart default']),
                             'lifecycle': network['lifecycle'] | default(network['name']),
-                            'pxe_loader': os['pxe_loader'] | default('PXELinux BIOS'),
+                            'pxe_loader': os['pxe_loader'] | default(foreman_default_pxe_loader),
                             'os': os['name'] + ' ' + os['major_version'] | string,
                             'kickstart': os['kickstart'] | default(false), 'kickstart_repo': os['kickstart_repo'] | default('none'),
                             'parameters': os['parameters'] | default([]),

@@ -1,0 +1,217 @@
+---
+# Kea DHCP is managed by the Satellite/Foreman host (subnets, pools, options),
+# while the Smart Proxy keeps the host reservations in Kea through the dhcp_kea
+# provider's HTTP API. Requires Kea >= 3.0 with the libdhcp_host_cmds.so and
+# libdhcp_lease_cmds.so hooks; reservations live in the hosts-database.
+
+- name: 'Check Kea DHCP input'
+  ansible.builtin.assert:
+    that:
+      - foreman_deploy_dhcp_database_type in ['memfile', 'postgresql']
+      - foreman_deploy_dhcp_api_user | length > 0
+      - foreman_deploy_dhcp_api_password | length > 0
+      - foreman_deploy_networks | length > 0
+
+- name: 'Install Kea packages'
+  ansible.builtin.package:
+    name: >-
+      {{ ['kea', 'kea-hooks'] +
+      (['python3-psycopg2'] if foreman_deploy_dhcp_database_type == 'postgresql' and foreman_deploy_dhcp_db_host in ['127.0.0.1', 'localhost']
+      else []) }}
+    state: 'present'
+  delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+- name: 'Retrieve the PostgreSQL admin password from the podman secret'
+  ansible.builtin.include_tasks: 'retrieve_postgresql_password.yml'
+  when:
+    - foreman_deploy_dhcp_database_type == 'postgresql'
+    - foreman_deploy_dhcp_db_admin_password | length == 0
+
+- name: 'Use the retrieved PostgreSQL admin password'
+  ansible.builtin.set_fact:
+    foreman_deploy_dhcp_db_admin_password: "{{ foreman_deploy_postgresql_password }}"
+  when:
+    - foreman_deploy_dhcp_database_type == 'postgresql'
+    - foreman_deploy_dhcp_db_admin_password | length == 0
+  no_log: "{{ not foreman_debug }}"
+
+- name: 'Set up the Kea PostgreSQL database'
+  when: foreman_deploy_dhcp_database_type == 'postgresql'
+  block:
+    - name: 'Wait for the Kea database'
+      ansible.builtin.wait_for:
+        host: "{{ foreman_deploy_dhcp_db_host }}"
+        port: "{{ foreman_deploy_dhcp_db_port }}"
+        state: 'started'
+        timeout: 60
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+    - name: 'Ensure Kea database user'
+      community.postgresql.postgresql_user:
+        name: "{{ foreman_deploy_dhcp_db_user }}"
+        password: "{{ foreman_deploy_dhcp_db_password }}"
+        login_user: "{{ foreman_deploy_dhcp_db_admin_user }}"
+        login_password: "{{ foreman_deploy_dhcp_db_admin_password }}"
+        login_host: "{{ foreman_deploy_dhcp_db_host }}"
+        login_port: "{{ foreman_deploy_dhcp_db_port }}"
+        state: 'present'
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+      no_log: "{{ not foreman_debug }}"
+
+    - name: 'Ensure Kea database'
+      community.postgresql.postgresql_db:
+        name: "{{ foreman_deploy_dhcp_db_name }}"
+        owner: "{{ foreman_deploy_dhcp_db_user }}"
+        login_user: "{{ foreman_deploy_dhcp_db_admin_user }}"
+        login_password: "{{ foreman_deploy_dhcp_db_admin_password }}"
+        login_host: "{{ foreman_deploy_dhcp_db_host }}"
+        login_port: "{{ foreman_deploy_dhcp_db_port }}"
+        state: 'present'
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+      no_log: "{{ not foreman_debug }}"
+
+    - name: 'Check Kea database schema version'
+      ansible.builtin.command: >-
+        /usr/sbin/kea-admin db-version pgsql
+        -h {{ foreman_deploy_dhcp_db_host }}
+        -P {{ foreman_deploy_dhcp_db_port }}
+        -u {{ foreman_deploy_dhcp_db_user }}
+        -n {{ foreman_deploy_dhcp_db_name }}
+      environment:
+        KEA_ADMIN_DB_PASSWORD: "{{ foreman_deploy_dhcp_db_password }}"
+      register: 'kea_schema_check'
+      changed_when: false
+      failed_when: false
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+      no_log: "{{ not foreman_debug }}"
+
+    - name: 'Initialize Kea database schema'
+      ansible.builtin.command: >-
+        /usr/sbin/kea-admin db-init pgsql
+        -h {{ foreman_deploy_dhcp_db_host }}
+        -P {{ foreman_deploy_dhcp_db_port }}
+        -u {{ foreman_deploy_dhcp_db_user }}
+        -n {{ foreman_deploy_dhcp_db_name }}
+      environment:
+        KEA_ADMIN_DB_PASSWORD: "{{ foreman_deploy_dhcp_db_password }}"
+      when: kea_schema_check['rc'] != 0
+      changed_when: true
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+      no_log: "{{ not foreman_debug }}"
+
+- name: 'Configure Kea DHCP4'
+  ansible.builtin.template:
+    src: 'dhcp4.conf.j2'
+    dest: '/etc/kea/kea-dhcp4.conf'
+    owner: 'root'
+    group: 'kea'
+    mode: '0640'
+    validate: '/usr/sbin/kea-dhcp4 -T %s'
+  register: 'kea_config'
+  delegate_to: "{{ foreman_deploy_dhcp_host }}"
+  no_log: "{{ not foreman_debug }}"
+
+- name: 'Enable and start Kea DHCP4'
+  ansible.builtin.systemd_service:
+    name: 'kea-dhcp4'
+    enabled: true
+    state: "{{ 'restarted' if kea_config['changed'] else 'started' }}"
+  delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+- name: 'Allow DHCP through the firewall'
+  ansible.posix.firewalld:
+    service: 'dhcp'
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  when: foreman_instance_deploy_interfaces | length > 0
+  delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+- name: 'Allow the Kea API through the firewall'
+  ansible.posix.firewalld:
+    port: "{{ foreman_deploy_dhcp_api_port }}/tcp"
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  when: foreman_deploy_dhcp_api_address != '127.0.0.1'
+  delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+- name: 'Verify the Kea API'
+  ansible.builtin.uri:
+    url: "http://{{ foreman_deploy_dhcp_api_address }}:{{ foreman_deploy_dhcp_api_port }}/"
+    method: 'POST'
+    body_format: 'json'
+    body:
+      command: 'version-get'
+      service:
+        - 'dhcp4'
+    url_username: "{{ foreman_deploy_dhcp_api_user }}"
+    url_password: "{{ foreman_deploy_dhcp_api_password }}"
+    force_basic_auth: true
+    status_code: 200
+    return_content: true
+  register: 'kea_api_check'
+  retries: 15
+  delay: 2
+  until: kea_api_check is succeeded
+  changed_when: false
+
+- name: 'Confirm the Kea API response'
+  ansible.builtin.assert:
+    that:
+      - kea_api_check['json'][0]['result'] == 0
+    fail_msg: 'The Kea API returned an error, check the kea-dhcp4 log'
+    quiet: true
+
+# foremanctl's `dhcp` feature (foremanctl#531) renders the Smart Proxy's
+# settings.d/dhcp.yml and settings.d/dhcp_kea.yml from these parameters and
+# restarts the proxy, so the role only passes the Kea connection details to the
+# deployment CLI. This role only sets up Kea.
+# The provider needs Kea >= 3.0 with a hosts database; it does not support global
+# reservations and only uses the first pool of each subnet.
+- name: 'Check whether the deployment provides the dhcp feature'
+  ansible.builtin.command: "{{ foreman_deploy_cli }} features"
+  register: 'foremanctl_features'
+  changed_when: false
+  failed_when: false
+  when: foreman_deploy_dhcp_proxy_configure | bool
+
+- name: 'Compose the DHCP feature deploy arguments'
+  ansible.builtin.set_fact:
+    foreman_deploy_dhcp_argv: >-
+      {{ [foreman_deploy_cli, 'deploy',
+          '--add-feature', 'dhcp',
+          '--foreman-proxy-dhcp-kea-url', foreman_deploy_dhcp_proxy_url,
+          '--foreman-proxy-dhcp-kea-username', foreman_deploy_dhcp_api_user,
+          '--foreman-proxy-dhcp-kea-password', foreman_deploy_dhcp_api_password,
+          '--foreman-proxy-dhcp-kea-verify-ssl', foreman_deploy_dhcp_verify_ssl | lower,
+          '--foreman-proxy-dhcp-kea-http-timeout', foreman_deploy_dhcp_http_timeout | string]
+         + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
+  when: foreman_deploy_dhcp_proxy_configure | bool
+  no_log: "{{ not foreman_debug }}"
+
+- name: 'Enable the DHCP feature with the Kea provider'
+  ansible.builtin.command:
+    argv: "{{ foreman_deploy_dhcp_argv }}"
+  register: 'dhcp_feature_deploy'
+  changed_when: >-
+    dhcp_feature_deploy['stdout_lines']
+    | select('search', 'ok=')
+    | select('search', 'changed=[1-9][0-9]*')
+    | length > 0
+  when:
+    - foreman_deploy_dhcp_proxy_configure | bool
+    - (foremanctl_features['stdout_lines'] | default([])) | select('search', '^dhcp\s') | list | length > 0
+  no_log: "{{ not foreman_debug }}"
+
+- name: 'Report a deployment without DHCP support'
+  ansible.builtin.debug:
+    msg: >-
+      The installed deployment CLI has no `dhcp` feature, so the Smart Proxy
+      cannot manage Kea reservations: that needs foremanctl#531 and smart-proxy
+      5.1 (the dhcp_kea provider). Until then either manage the Kea reservations
+      yourself and set the subnet to ipam: None, or wait for the deployment
+      update. Kea itself is configured and running.
+  when:
+    - foreman_deploy_dhcp_proxy_configure | bool
+    - (foremanctl_features['stdout_lines'] | default([])) | select('search', '^dhcp\s') | list | length == 0

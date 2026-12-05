@@ -111,28 +111,14 @@ foreman_activation_keys:
     os: 'centos7'
     content_view: 'COV CentOS7-Base'
     release_version: '7Server'
-    auto_attach: true
-    subscriptions:
-      - name: 'CentOS7'
-      - name: 'Foreman-Tools-EL7'
   - name: 'CentOS7-ForemanProxy'
     os: 'centos7'
     content_view: 'COV CentOS7-ForemanProxy'
     release_version: '7Server'
-    auto_attach: true
-    subscriptions:
-      - name: 'CentOS7'
-      - name: 'EPEL7'
-      - name: 'CentOS7-SCL'
-      - name: 'Foreman-Pulp-EL7'
-      - name: 'Foreman-Puppet6-EL7'
-      - name: 'Foreman-Server-EL7'
-      - name: 'Foreman-Tools-EL7'
 
 ###
 # Foreman Deployment settings
 ###
-foreman_deploy_dns_scenario: 'internal'
 
 foreman_deploy_networks:
   - name: 'Infra'

@@ -97,12 +97,8 @@
   ansible.builtin.set_fact:
     repo_sync_list:
       "{{ repo_sync_list +
-         [
-           {
-           'product': repo['repo'][0]['name'],
-           'repository': repo['diff']['after']['repositories'] | map(attribute='name') | first
-           }
-         ]
+         [{'product': repo['repo'][0]['name'],
+           'repository': repo['diff']['after']['repositories'] | map(attribute='name') | first}]
        }}"
   loop: "{{ repo_created['results'] }}"
   loop_control:

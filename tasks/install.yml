@@ -1,0 +1,11 @@
+---
+- name: 'Prepare the system for a Foreman installation'
+  ansible.builtin.include_tasks: 'install_prep_foreman.yml'
+  when: foreman_server_type == 'foreman'
+
+- name: 'Prepare the system for a Satellite installation'
+  ansible.builtin.include_tasks: 'install_prep_satellite.yml'
+  when: foreman_server_type == 'satellite'
+
+- name: 'Install the containerized deployment'
+  ansible.builtin.include_tasks: 'install_container.yml'

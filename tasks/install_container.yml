@@ -1,0 +1,48 @@
+---
+# Shared installation for both server types: everything below is the same for a
+# Foreman and a Satellite containerized deployment, the differences live in
+# install_prep_foreman.yml and install_prep_satellite.yml.
+- name: 'Set deployment options'
+  ansible.builtin.set_fact:
+    foreman_installer_options: "{{ foreman_installer_options | default([]) + [
+      '--initial-admin-username ' ~ foreman_admin_user,
+      '--initial-admin-password ' ~ (foreman_admin_password | quote),
+      '--initial-organization ' ~ foreman_organization,
+      '--initial-location ' ~ foreman_locations[0]] }}"
+
+- name: 'Set installer options for TLS certificate'
+  ansible.builtin.include_tasks: 'configure_custom_tls.yml'
+  vars:
+    foreman_custom_webui_run_installer: false  # Only set options
+  when: foreman_custom_webui_cert | length > 0
+
+- name: 'Prepare and run installer'
+  block:
+    - name: 'Remove hostname entries pointing at loopback in /etc/hosts'
+      ansible.builtin.lineinfile:
+        path: '/etc/hosts'
+        regexp: '^\s*(?:127(?:\.\d{1,3}){3}|::1)\s+.*\b(?:{{ ansible_facts["fqdn"] | regex_escape }}|{{ ansible_facts["hostname"] | regex_escape }})\b'
+        state: 'absent'
+
+    - name: 'Point hostname at the primary IP address in /etc/hosts'
+      ansible.builtin.lineinfile:
+        path: '/etc/hosts'
+        regexp: "^\\s*{{ ansible_facts['default_ipv4']['address'] | regex_escape }}\\s+.*\\b{{ ansible_facts['fqdn'] | regex_escape }}\\b"
+        line: "{{ ansible_facts['default_ipv4']['address'] }} {{ ansible_facts['fqdn'] }} {{ ansible_facts['hostname'] }}"
+
+    - name: 'Run the containerized installer (see /var/log/foremanctl/foremanctl.log for details)'
+      ansible.builtin.shell: |
+        export LANG="en_US.UTF-8"
+        export LC_ALL="en_US.UTF-8"
+        {{ foreman_deploy_cli }} deploy {{ foreman_installer_options | join(' ') }}
+      register: 'installer_output'
+      # foremanctl/satellitectl run ansible-playbook, so the exit code follows
+      # Ansible's conventions: 0 success, 2 failed hosts, 4 unreachable or parse
+      # error, 5 invalid option. Unlike the Puppet-based installer there is no
+      # --detailed-exitcodes, changes are only reported in the PLAY RECAP.
+      failed_when: installer_output['rc'] != 0
+      changed_when: >-
+        installer_output['stdout_lines']
+        | select('search', 'ok=')
+        | select('search', 'changed=[1-9][0-9]*')
+        | length > 0

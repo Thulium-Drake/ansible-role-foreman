@@ -29,16 +29,21 @@
   ansible.builtin.shell: |
     export LANG="en_US.UTF-8"
     export LC_ALL="en_US.UTF-8"
-    /usr/sbin/foreman-installer \
-      --certs-server-cert /root/custom-tls-cert/server.crt \
-      --certs-server-key /root/custom-tls-cert/server.key \
-      --certs-server-ca-cert /root/custom-tls-cert/ca.crt \
-      --certs-update-server \
-      --certs-update-server-ca \
-      --detailed-exitcodes
+    {{ foreman_deploy_cli }} \
+      --certificate-server-certificate /root/custom-tls-cert/server.crt \
+      --certificate-server-key /root/custom-tls-cert/server.key \
+      --certificate-server-ca-certificate /root/custom-tls-cert/ca.crt
   register: 'installer_output'
-  changed_when: installer_output['rc'] == 2
-  failed_when: installer_output['rc'] == 1 or installer_output['rc'] >= 4
+  # foremanctl runs ansible-playbook, so the exit code follows Ansible's
+  # conventions: 0 success, 2 failed hosts, 4 unreachable or parse error,
+  # 5 invalid option. Unlike the Puppet-based installer there is no
+  # --detailed-exitcodes, changes are only reported in the PLAY RECAP.
+  failed_when: installer_output['rc'] != 0
+  changed_when: >-
+    installer_output['stdout_lines']
+    | select('search', 'ok=')
+    | select('search', 'changed=[1-9][0-9]*')
+    | length > 0
   when:
     - foreman_custom_webui_cert_copy['changed'] | bool
     - foreman_custom_webui_run_installer | bool
@@ -46,13 +51,9 @@
 - name: 'Set installer options for SSL certificate - set installer options only'
   ansible.builtin.set_fact:
     foreman_installer_options: "{{ foreman_installer_options +
-         [
-         '--certs-server-cert /root/custom-tls-cert/server.crt',
-         '--certs-server-key /root/custom-tls-cert/server.key',
-         '--certs-server-ca-cert /root/custom-tls-cert/ca.crt',
-         '--certs-update-server',
-         '--certs-update-server-ca'
-         ] }}"
+         ['--certificate-server-certificate /root/custom-tls-cert/server.crt',
+         '--certificate-server-key /root/custom-tls-cert/server.key',
+         '--certificate-server-ca-certificate /root/custom-tls-cert/ca.crt'] }}"
   when:
     - foreman_custom_webui_cert_copy['changed'] | bool
     - not foreman_custom_webui_run_installer | bool

@@ -28,18 +28,7 @@
       - foreman_server_type in foreman_supported_server_types
       - foreman_download_policy in foreman_supported_download_policies
       - foreman_http_proxy_policy in foreman_supported_http_proxy_policies
-
-- name: 'Disable foreman-protector plugin'
-  ansible.builtin.copy:
-    content: |
-      # This file is managed by Ansible, YOUR CHANGES WILL BE LOST!
-      [main]
-      enabled = 0
-    dest: '/etc/yum/pluginconf.d/foreman-protector.conf'
-    mode: '0640'
-    owner: 'root'
-    group: 'root'
-  when: foreman_disable_foreman_protector_plugin | bool
+      - foreman_authentication_type == 'none' or foreman_authentication_type in foreman_authentication_task_files
 
 - name: 'Disable automatic creation of new Operating Systems based on facts'
   theforeman.foreman.setting:
@@ -55,14 +44,6 @@
   when:
     - foreman_server_type == 'foreman'
 
-- name: 'Ensure Red Hat Satellite firewalld profile'
-  ansible.posix.firewalld:
-    service: 'RH-Satellite-6'
-    permanent: true
-    immediate: true
-    state: 'enabled'
-  when: foreman_server_type == 'satellite'
-
 - name: 'Ensure Organizations, Locations and Lifecycles'
   ansible.builtin.import_tasks: 'organization_lifecycle.yml'
 
@@ -72,8 +53,8 @@
     password: "{{ foreman_admin_password }}"
     server_url: "{{ foreman_url }}"
     validate_certs: "{{ foreman_validate_certs }}"
-    name: "{{ ansible_facts['fqdn'] }}"
-    url: "https://{{ ansible_facts['fqdn'] }}:9090"
+    name: "{{ ansible_facts['fqdn'] }}-pulp"
+    url: "https://{{ ansible_facts['fqdn'] }}/pulp/api/v3/smart_proxy"
     download_policy: "{{ foreman_smartproxy_download_policy }}"
     organizations:
       - "{{ foreman_organization }}"
@@ -93,7 +74,7 @@
     password: "{{ foreman_admin_password }}"
     server_url: "{{ foreman_url }}"
     validate_certs: "{{ foreman_validate_certs }}"
-    name: "{{ (ansible_facts['packages']['foreman'][0]['version'] is version('2.5', 'le')) | ternary('sync_conn  ect_timeout', 'sync_connect_timeout_v2') }}"
+    name: 'sync_connect_timeout_v2'
     value: "{{ foreman_sync_timeout }}"
 
 - name: 'Ensure daily sync plan'
@@ -142,13 +123,18 @@
   loop_control:
     loop_var: 'key_lifecycle'
 
-- name: 'Configure Host deploment and discovery'
+- name: 'Configure Host deployment'
   when: foreman_configure_deployment | bool
   block:
-    - name: 'Configure Foreman for deployment'
-      ansible.builtin.include_tasks: 'configure_deployment.yml'
+    - name: 'Configure Kea DHCP'
+      ansible.builtin.include_tasks: 'configure_dhcp.yml'
+      when: foreman_deploy_dhcp | bool
 
-    - name: 'Configure PXE'
+    - name: 'Configure TFTP'
+      ansible.builtin.include_tasks: 'configure_tftp.yml'
+      when: foreman_deploy_tftp | bool
+
+    - name: 'Configure PXE and HTTP Boot'
       ansible.builtin.include_tasks: 'configure_pxe.yml'
 
     - name: 'Ensure Domains and Subnets'
@@ -191,7 +177,7 @@
   when: foreman_authentication_type != 'none'
   block:
     - name: 'Configure authentication source'
-      ansible.builtin.include_tasks: 'configure_authentication_{{ foreman_authentication_type }}.yml'
+      ansible.builtin.include_tasks: "configure_authentication_{{ foreman_authentication_task_files[foreman_authentication_type] }}.yml"
 
     - name: 'Configure External usergroups'
       ansible.builtin.include_tasks: 'configure_authentication_external_groups.yml'

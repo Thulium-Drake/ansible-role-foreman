@@ -18,8 +18,6 @@
     - name: 'dns'
     - name: 'http'
     - name: 'https'
-    - name: 'puppetmaster'
-      enable: "{{ foreman_puppet_enabled }}"
     - name: 'tftp'
   loop_control:
     loop_var: 'port'

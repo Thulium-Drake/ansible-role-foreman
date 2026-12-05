@@ -3,8 +3,13 @@
 foreman_admin_user: 'admin'
 foreman_admin_password: 'secret'
 
+# Containerized deployment CLI (satellitectl on Satellite, a symlink to foremanctl)
+foreman_deploy_cli: '/usr/bin/foremanctl'
+
 # External authentication
-foreman_authentication_type: 'none'  # or 'ldap', or 'ipa'
+foreman_authentication_type: 'none'  # or 'ldap', 'ipa', or 'ipa_with_api'
+# 'ipa' authenticates the web UI only, 'ipa_with_api' also accepts Kerberos
+# tickets (or PAM credentials) on the API and thus for Hammer CLI.
 
 ## Only when using FreeIPA (and the system is already a member of the IPA domain), exclusive with LDAP authentication
 foreman_ipa_server: 'ipa.example.com'              # hostname of the IPA server to which the Foreman server is joined
@@ -34,35 +39,13 @@ foreman_custom_webui_cert: ''
 foreman_custom_webui_key: ''
 foreman_custom_webui_ca_bundle: ''
 
-# Foreman/Katello version
-# NOTE: Check the documentation on which Katello version requires which Foreman version and vice versa!!!
-foreman_foreman_version: 3.19
-foreman_katello_version: 4.21
-
-# Satellite version
-foreman_satellite_version: 6.12
-
-# Yum configuration
-foreman_disable_foreman_protector_plugin: true     # Some versions of Foreman by default disable installing
-                                                   # packages outside of the foreman-installer. This can
-                                                   # hinder executing playbooks and is by default disabled
-
-# Server features
-foreman_puppet_enabled: false
-
 # Satellite installation information
-foreman_redhat_register_satellite: false   # Set to true to use credentials below to auto-register Satllite
-                                           # during installation.
-foreman_redhat_support_org_id: ''          # RH Organization ID
-foreman_redhat_support_activation_key: ''  # RH activation key
-foreman_redhat_support_user: ''            # RH support login name
-foreman_redhat_support_password: ''        # RH Support login password
-foreman_satellite_offline_install: false   # When true, make sure to set the ISO location below
-foreman_satellite_dvd_drive: '/dev/sr0'    # this role assumes you mount the ISO to a VM as a drive
-
-# Satellite-specific features
-foreman_simple_content_mode: false  # Set to true for Simple Content Mode, which eases subscription management
-                                    # See https://access.redhat.com/articles/simple-content-access
+foreman_redhat_register_satellite: false       # Set to true to use credentials below to auto-register Satllite
+                                               # during installation.
+foreman_redhat_support_org_id: ''              # RH Organization ID
+foreman_redhat_support_activation_key: ''      # RH activation key
+foreman_redhat_support_user: ''                # RH support login name
+foreman_redhat_support_password: ''            # RH Support login password
 
 # Organization, Locations and Lifecycle path
 foreman_organization: 'Example-Org'
@@ -232,13 +215,10 @@ foreman_activation_keys: []
 # For more details, check https://theforeman.github.io/foreman-ansible-modules/v1.0.1/modules/activation_key_module.html#activation-key-module
 # - key: 'CentOS7-Base'
 #   content_view: 'COV Example'
-#   subscriptions:
-#     - name: 'CentOS 7'
 #   release_version: '7Server'
 #   content_overrides:
 #     - label: 'epel-test'
 #       override: 'enabled'
-#   auto_attach: true
 #   host_collections:
 #     - 'centos7-servers'
 #
@@ -251,18 +231,22 @@ foreman_activation_keys: []
 ###
 # Deployment settings
 ###
-# Configure the required components etc. for Host Discovery and Deployment
+# Configure the required components etc. for Host Deployment
 foreman_configure_deployment: true
 
-# Configure iPXE for deployment (will override other PXE methods)
-foreman_deploy_ipxe: false
+# Interfaces on the provisioning network, used for DHCP, DNS and TFTP. An empty
+# list falls back to the default IPv4 address and keeps DHCP in API-only mode.
+foreman_instance_deploy_interfaces: []
+foreman_instance_deploy_address: "{{ ansible_facts[foreman_instance_deploy_interfaces[0]]['ipv4']['address']
+      if foreman_instance_deploy_interfaces | length > 0 else ansible_facts['default_ipv4']['address'] }}"
 
-# Configure the FDI to use DNS SRV records to autodetect the Foreman server
-# NOTE: this can have undesiredably effects when using Smart Proxies
-foreman_discovery_image_autodetect: true
-
-# Automatically install discovered hosts according to defined Discovery Rules
-foreman_autoinstall_discovered_hosts: false
+# Default PXE loader for host groups, overridable per OS with
+# foreman_operating_systems[].pxe_loader. 'Grub2 UEFI HTTP' boots UEFI hosts
+# over HTTP Boot: the DHCP reservation points at
+# http://<smart proxy>:8000/httpboot/grub2/grubx64.efi, which requires the
+# Smart Proxy to have the httpboot feature and the subnet to have an HTTPBoot
+# proxy set. Use 'PXELinux BIOS' or 'Grub2 UEFI' if you boot over TFTP.
+foreman_default_pxe_loader: 'Grub2 UEFI HTTP'
 
 ## Global network settings
 # These networks are made available in the Foreman infrastructure
@@ -309,41 +293,68 @@ foreman_deploy_networks:
     smart_proxy: 'foreman-proxy.prod.example.com'
 ##
 
-# Run Foreman Installer to configure deployment components
-# NOTE: This role currently assumes a 'default' scenario where Foreman manages DHCP, DNS and TFTP.
-# For DNS, different scenario's are avaiable, see below
-# If you require a different setup, disable this and prepare the node manually.
-foreman_deploy_run_installer: true
-
-# Select a DNS and DHCP deployment scenario
-# NOTE: Infoblox is only tested for both DNS and DHCP together
-foreman_deploy_dns_scenario: 'internal'  # internal, infoblox or nsupdate
-foreman_deploy_dhcp_scenario: 'internal'  # internal or infoblox
-
-### DNS scenario: nsupdate
-# Upstream server
-foreman_deploy_dns_server: '192.168.1.1'  # If auth_nameserver is not specified on the deploy_networks below
-# RNDC credentials, make sure this file exists before running this role!
-foreman_deploy_dns_rndc_key: '/etc/rndc.key'
-# Default TTL for created records
-foreman_deploy_dns_ttl: 600
-###
-
-### DNS Scenario: internal
-# Which upstream DNS server Foreman should use
-foreman_dns_forwarders: '9.9.9.9'
-###
-
-### DNS / DHCP Scenario: infoblox
-foreman_infoblox_host: '192.168.1.1'  # If auth_nameserver is not specified on the deploy_networks below
-foreman_infoblox_user: 'admin'
-foreman_infoblox_password: 'infoblox'
-foreman_infoblox_network_view: 'default'
-foreman_infoblox_dns_view: 'default'
-
 # The root password set on all machines deployed by Foreman
 # If not set, will default to 'changemeNOW!'
 foreman_deploy_root_pass: 'SuperSecretPassword'
+
+###
+# DHCP: Kea only. The role installs and maintains a Kea DHCPv4 server (subnets,
+# pools and options are rendered from foreman_deploy_networks) and gives the
+# Smart Proxy the dhcp_kea provider, which keeps the host reservations in Kea.
+# ISC DHCP is end-of-life and not supported by this role.
+###
+# Manage DHCP on foreman_deploy_dhcp_host and point the Smart Proxy at it
+foreman_deploy_dhcp: "{{ foreman_configure_deployment }}"
+foreman_deploy_dhcp_host: "{{ ansible_facts['fqdn'] }}"  # runs here, may be a separate system
+foreman_deploy_dhcp_api_address: "{{ foreman_instance_deploy_address }}"
+foreman_deploy_dhcp_api_port: 8000
+# NOTE: the API port is also the port the Smart Proxy uses for templates/httpboot
+# once those features are enabled; move it with foreman_deploy_dhcp_api_port then.
+foreman_deploy_dhcp_api_user: 'kea'
+foreman_deploy_dhcp_api_password: 'changeme'  # <<<< ENCRYPTME
+foreman_deploy_dhcp_valid_lifetime: 3600
+
+# Reservations are kept in the hosts database. PostgreSQL matches the upstream
+# reference deployment; memfile works too but is not shared between systems.
+foreman_deploy_dhcp_database_type: 'postgresql'  # postgresql or memfile
+foreman_deploy_dhcp_db_host: '127.0.0.1'
+foreman_deploy_dhcp_db_port: 5432
+foreman_deploy_dhcp_db_name: 'kea'
+foreman_deploy_dhcp_db_user: 'kea'
+foreman_deploy_dhcp_db_password: 'changeme'  # <<<< ENCRYPTME
+foreman_deploy_dhcp_db_admin_user: 'postgres'
+foreman_deploy_dhcp_db_admin_password: ''  # empty = read from the podman secret below
+
+# The containerized deployment mounts the PostgreSQL admin password into the
+# postgresql container as POSTGRESQL_ADMIN_PASSWORD from this podman secret.
+foreman_deploy_postgresql_secret: 'postgresql-admin-password'
+foreman_deploy_postgresql_secret_host: "{{ inventory_hostname }}"
+
+# Smart Proxy side: enable the `dhcp` feature of the containerized deployment and
+# hand it the Kea connection details. foremanctl renders the proxy's dhcp.yml and
+# dhcp_kea.yml from these values (foremanctl#531, smart-proxy >= 5.1).
+foreman_deploy_dhcp_proxy_configure: true
+foreman_deploy_dhcp_proxy_url: "http://{{ foreman_deploy_dhcp_api_address }}:{{ foreman_deploy_dhcp_api_port }}/"
+foreman_deploy_dhcp_verify_ssl: false
+foreman_deploy_dhcp_http_timeout: 5
+
+###
+# TFTP: serves the boot files that Foreman writes for PXE (and HTTP Boot)
+# clients. The Smart Proxy gets the tftp feature so it can write into the TFTP
+# root; the daemon stays read-only and is managed here.
+###
+# Manage the TFTP server on foreman_deploy_tftp_host and point the Smart Proxy at it
+foreman_deploy_tftp: "{{ foreman_configure_deployment }}"
+foreman_deploy_tftp_host: "{{ ansible_facts['fqdn'] }}"  # serves here, may be a separate system
+foreman_deploy_tftp_package: 'tftp-server'
+foreman_deploy_tftp_root: '/var/lib/tftpboot'  # the vendor unit jails in.tftpd here
+foreman_deploy_tftp_servername: "{{ foreman_instance_deploy_address }}"
+
+# Smart Proxy side: enable the `tftp` feature of the containerized deployment, which
+# owns the TFTP root (ownership, SELinux label, tmpfiles) and the proxy's tftp
+# settings (foremanctl#975). The daemon above stays externally managed.
+foreman_deploy_tftp_proxy_configure: true
+###
 
 # Custom Partition Tables that can be assigned to an OS
 # Note that all host groups descending from the OS will use
@@ -377,8 +388,6 @@ foreman_operating_systems:
     # The URL below is the location of the CV 'CentOS7-Base' for the 'Example-Org' organization
     # path: 'http://foreman.example.com/pulp/repos/Example-Org/Library/custom/CentOS7/CentOS7-Base/'
 
-# Which version of the Foreman Discorvery Image to use
-foreman_discovery_image_release: 'latest'
 ## end of global settings
 
 ## Foreman instance settings
@@ -386,20 +395,7 @@ foreman_discovery_image_release: 'latest'
 foreman_smart_proxy_location: 'Example Location'
 foreman_smart_proxy_lifecycles: "{{ foreman_lifecycle + foreman_infrastructure_lifecycle | unique }}"
 
-# Deployment settings (Smart Proxies and Foreman 'Master' server)
-# Which network interface to configure DHCP/DNS for the current instance, only for DHCP scenario 'internal'
-foreman_instance_deploy_interface: ''
-# Which network to select in case multiple networks are using the same smart_proxy
-foreman_instance_deploy_network: ''
-# Configure the DHCP server in this instance for all foreman_deploy_networks
-# NOTE: The effects of this setting in environments with Smart proxies is NOT tested!
-foreman_instance_dhcp_all_networks: false
 ## end of instance settings
-
-# Installer-related settings
-foreman_custom_hiera: []
-#  key1: 'value'
-#  key2: 'value'
 
 # Enable to allow logging for tasks that can contain sensitive information
 foreman_debug: false

@@ -1,0 +1,19 @@
+---
+# Foreman specific preparation: the deployment tooling comes from the Foreman
+# repositories, which the role expects to be configured already.
+- name: 'Update packages'  # noqa package-latest
+  ansible.builtin.package:
+    name: '*'
+    state: 'latest'
+
+- name: 'Install the Foreman containerized deployment tooling'
+  ansible.builtin.package:
+    name:
+      - 'foremanctl'
+    state: 'present'
+
+# Upstream foremanctl picks its flavor from the deploy playbook, so no --flavor
+# option is added here.
+- name: 'Set deployment options'
+  ansible.builtin.set_fact:
+    foreman_installer_options: []

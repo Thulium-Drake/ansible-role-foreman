@@ -1,0 +1,34 @@
+---
+# Satellite specific preparation: the containerized deployment ships in the
+# satellite-cli and satellitectl packages, and its images come from the Red Hat
+# registry.
+- name: 'Update packages'  # noqa package-latest
+  ansible.builtin.package:
+    name: '*'
+    state: 'latest'
+
+- name: 'Install Satellite Containerized packages'
+  ansible.builtin.package:
+    name:
+      - 'satellite-cli'
+      - 'satellitectl'
+    state: 'present'
+
+- name: 'Enable Satellite firewalld service'
+  ansible.posix.firewalld:
+    service: 'RH-Satellite-6'
+    state: 'enabled'
+    permanent: true
+    immediate: true
+
+- name: 'Log in to Red Hat Registry'
+  containers.podman.podman_login:
+    username: "{{ foreman_redhat_registry_user }}"
+    password: "{{ foreman_redhat_registry_password }}"
+    registry: 'registry.redhat.io'
+    authfile: '/etc/foreman/registry-auth.json'
+
+- name: 'Set deployment options'
+  ansible.builtin.set_fact:
+    foreman_installer_options:
+      - '--flavor satellite'

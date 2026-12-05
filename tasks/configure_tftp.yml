@@ -1,0 +1,118 @@
+---
+- name: 'Check TFTP input'
+  ansible.builtin.assert:
+    that:
+      - foreman_deploy_tftp_root | length > 0
+      - foreman_deploy_tftp_servername | length > 0
+
+- name: 'Install the TFTP server'
+  ansible.builtin.package:
+    name: "{{ [foreman_deploy_tftp_package] +
+      (['policycoreutils-python-utils'] if ansible_facts['selinux']['status'] == 'enabled' else []) }}"
+    state: 'present'
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+# The tftp feature chowns this to the Smart Proxy container user and labels it.
+- name: 'Ensure the TFTP root'
+  ansible.builtin.file:
+    path: "{{ foreman_deploy_tftp_root }}"
+    state: 'directory'
+    owner: 'root'
+    group: 'root'
+    mode: '0755'
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+# The vendor unit jails in.tftpd to /var/lib/tftpboot (%S/tftpboot) and enables a
+# read-only server, which is all the Smart Proxy needs: it writes the files itself
+# and tftpd only serves them.
+- name: 'Point the TFTP server at a custom root'
+  ansible.builtin.copy:
+    dest: '/etc/systemd/system/tftp.service.d/root.conf'
+    content: |
+      [Service]
+      ExecStart=
+      ExecStart=/usr/sbin/in.tftpd -v --map-file %E/tftp/map-file $TFTPD_NET_OPTS $TFTPD_ACCESS_OPTS --systemd --jail {{ foreman_deploy_tftp_root }}
+    owner: 'root'
+    group: 'root'
+    mode: '0644'
+  register: 'tftp_unit_override'
+  when: foreman_deploy_tftp_root != '/var/lib/tftpboot'
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+- name: 'Remove the TFTP unit override when the default root is used'
+  ansible.builtin.file:
+    path: '/etc/systemd/system/tftp.service.d/root.conf'
+    state: 'absent'
+  register: 'tftp_unit_removed'
+  when: foreman_deploy_tftp_root == '/var/lib/tftpboot'
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+- name: 'Enable the TFTP socket'
+  ansible.builtin.systemd_service:
+    name: 'tftp.socket'
+    enabled: true
+    state: 'started'
+    daemon_reload: "{{ (tftp_unit_override['changed'] | default(false)) or (tftp_unit_removed['changed'] | default(false)) }}"
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+- name: 'Restart the TFTP socket after a unit change'
+  ansible.builtin.systemd_service:
+    name: 'tftp.socket'
+    state: 'restarted'
+  when: (tftp_unit_override['changed'] | default(false)) or (tftp_unit_removed['changed'] | default(false))
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+- name: 'Allow TFTP through the firewall'
+  ansible.posix.firewalld:
+    service: 'tftp'
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+# foremanctl's `tftp` feature (foremanctl#975) creates the TFTP root with the
+# Smart Proxy user as owner, labels it public_content_rw_t, keeps the ownership
+# across tmpfiles runs, mounts it into the proxy container and renders
+# settings.d/tftp.yml. The daemon itself stays externally managed (that is what
+# the tasks above do), because foremanctl does not install or run it.
+- name: 'Check whether the deployment provides the tftp feature'
+  ansible.builtin.command: "{{ foreman_deploy_cli }} features"
+  register: 'foremanctl_features'
+  changed_when: false
+  failed_when: false
+  when: foreman_deploy_tftp_proxy_configure | bool
+
+- name: 'Compose the TFTP feature deploy arguments'
+  ansible.builtin.set_fact:
+    foreman_deploy_tftp_argv: >-
+      {{ [foreman_deploy_cli, 'deploy',
+          '--add-feature', 'tftp',
+          '--tftp-root', foreman_deploy_tftp_root,
+          '--tftp-servername', foreman_deploy_tftp_servername]
+         + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
+  when: foreman_deploy_tftp_proxy_configure | bool
+
+- name: 'Enable the TFTP feature'
+  ansible.builtin.command:
+    argv: "{{ foreman_deploy_tftp_argv }}"
+  register: 'tftp_feature_deploy'
+  changed_when: >-
+    tftp_feature_deploy['stdout_lines']
+    | select('search', 'ok=')
+    | select('search', 'changed=[1-9][0-9]*')
+    | length > 0
+  when:
+    - foreman_deploy_tftp_proxy_configure | bool
+    - (foremanctl_features['stdout_lines'] | default([])) | select('search', '^tftp\s') | list | length > 0
+
+- name: 'Report a deployment without TFTP support'
+  ansible.builtin.debug:
+    msg: >-
+      The installed deployment CLI has no `tftp` feature, so the Smart Proxy
+      cannot manage the TFTP root: that needs foremanctl#975 and the tftp
+      feature in foremanctl >= 3.4. The tftp daemon itself is configured and
+      running; the proxy side has to be mounted by hand until the deployment is
+      updated.
+  when:
+    - foreman_deploy_tftp_proxy_configure | bool
+    - (foremanctl_features['stdout_lines'] | default([])) | select('search', '^tftp\s') | list | length == 0

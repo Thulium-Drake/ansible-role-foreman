@@ -17,4 +17,4 @@
     validate_certs: "{{ foreman_validate_certs }}"
     name: "{{ foreman_external_admin_group }}"
     usergroup: "{{ foreman_admin_group }}"
-    auth_source: "{{ (foreman_authentication_type == 'ldap') | ternary (foreman_ldap_config['name'], 'External') }}"
+    auth_source: "{{ (foreman_authentication_type == 'ldap') | ternary(foreman_ldap_config['name'], 'External') }}"
