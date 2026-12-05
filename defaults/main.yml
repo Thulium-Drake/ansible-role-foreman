@@ -39,6 +39,11 @@ foreman_custom_webui_cert: ''
 foreman_custom_webui_key: ''
 foreman_custom_webui_ca_bundle: ''
 
+# Upstream Foreman repositories, used by install_prep_foreman.yml. Satellite
+# installations use their own repositories instead.
+foreman_repo_base_url: 'https://yum.theforeman.org'
+foreman_release_version: '5.0'  # Foreman/Katello release series
+
 # Satellite installation information
 foreman_redhat_register_satellite: false       # Set to true to use credentials below to auto-register Satllite
                                                # during installation.

@@ -1,6 +1,20 @@
 ---
-# Foreman specific preparation: the deployment tooling comes from the Foreman
-# repositories, which the role expects to be configured already.
+# Foreman specific preparation: the deployment tooling and the container images
+# come from the Foreman project, so its repositories are configured first.
+- name: 'Install the Foreman release repository'
+  ansible.builtin.dnf:
+    name: "{{ foreman_repo_base_url }}/releases/{{ foreman_release_version }}/\
+      el{{ ansible_facts['distribution_major_version'] }}/\
+      {{ ansible_facts['architecture'] }}/foreman-release.rpm"
+    state: 'present'
+
+- name: 'Install the Katello release repository'
+  ansible.builtin.dnf:
+    name: "{{ foreman_repo_base_url }}/katello/{{ foreman_release_version }}/katello/\
+      el{{ ansible_facts['distribution_major_version'] }}/\
+      {{ ansible_facts['architecture'] }}/katello-repos-latest.rpm"
+    state: 'present'
+
 - name: 'Update packages'  # noqa package-latest
   ansible.builtin.package:
     name: '*'

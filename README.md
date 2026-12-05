@@ -34,7 +34,7 @@ All created COVs have auto_publish enabled and sample playbooks to 'tag' a new v
 ## Installing Foreman or Satellite
 `tasks/install.yml` is the single entry point for a containerized deployment and is split by server type:
 
-* `install_prep_foreman.yml` — Foreman-only preparation: package update, `foremanctl` package, no `--flavor` (upstream takes it from the deploy playbook)
+* `install_prep_foreman.yml` — Foreman-only preparation: the `foreman-release` and `katello-repos` repositories from `foreman_repo_base_url`/`foreman_release_version`, package update, the `foremanctl` package, and no `--flavor` (upstream takes it from the deploy playbook)
 * `install_prep_satellite.yml` — Satellite-only preparation: `satellite-cli` and `satellitectl` packages, the `RH-Satellite-6` firewalld service, the `registry.redhat.io` login and `--flavor satellite`
 * `install_container.yml` — everything both share: the initial admin/organization/location options, the TLS certificate options, the `/etc/hosts` fixes and the `{{ foreman_deploy_cli }} deploy` run
 
@@ -87,7 +87,7 @@ We have tested the following setups:
 For BIOS-only fleets override `foreman_default_pxe_loader`, or set `pxe_loader` per OS in `foreman_operating_systems`.
 
 ## HTTP Boot
-HTTP Boot is the network boot method this role configures by default: the firmware retrieves a boot loader over HTTP instead of TFTP. Host discovery and iPXE are not configured by this role.
+The role configures UEFI HTTP Boot by default: the firmware retrieves the boot loader over HTTP instead of TFTP. Host discovery and iPXE are not configured by this role.
 
 What the role sets up:
 
@@ -96,52 +96,59 @@ What the role sets up:
 * `httpboot_proxy`, `tftp_proxy` and `template_proxy` on each subnet (all defaulting to the network's `smart_proxy`)
 * `default_pxe_item_global: 'local'`, so unknown hosts fall back to local boot
 
-What you have to provide yourself, since neither the containerized deployment nor this role manages it:
+The DHCP and TFTP servers are provided by this role (see the sections below), so the boot chain is complete except for these two pieces:
 
-* A DHCP server that hands the UEFI client a full URL in the boot file option (option 67), for example `http://<smart proxy>:8000/httpboot/grub2/grubx64.efi`. Foreman renders this URL from the host's PXE loader when it manages the DHCP reservation; with a manually managed DHCP server you have to set `bootfile-url` / option 67 yourself, keyed on vendor class `HTTPClient`.
-* A Smart Proxy that has the `http`, `httpboot` and `tftp` features enabled and listens on port 8000 for `httpboot` (and `templates`), with a TFTP root it can write to. Per the Foreman documentation, HTTPBoot serves the same files that TFTP serves, so the TFTP *feature* (file management in the TFTP root) is still required even when no TFTP daemon is used for booting. In a containerized deployment `foremanctl` provides `templates` and `tftp` (against an externally managed TFTP server), but has no `httpboot` feature yet, so HTTP Boot is not available there at the time of writing.
-## DHCP
-`foreman_deploy_dhcp: true` makes this role maintain a **Kea** DHCPv4 server and gives the Smart Proxy the hardcoded `dhcp_kea` provider, so Foreman owns the host reservations while this role owns the static configuration. Kea is the only DHCP server this role supports: ISC DHCP is end-of-life and no longer ships with EL10, and there is no provider selection.
+* The DHCP reservation carries the boot URL in the boot file option (option 67), for example `http://<smart proxy>:8000/httpboot/grub2/grubx64.efi`. The role's Kea setup is the DHCP server; when the deployment provides the `dhcp` feature the Smart Proxy writes that reservation, with the URL rendered from the host's PXE loader. On a deployment without the `dhcp_kea` provider you add the reservation and its `boot-file-name` to Kea yourself.
+* The Smart Proxy has to serve `/httpboot` on port 8000. The `httpboot` module ships with the proxy image and only needs `:enabled: true` in `settings.d/httpboot.yml` (serving the TFTP root), a `:http_port: 8000` HTTP listener and `grub2/grubx64.efi` in that root. HTTPBoot serves the same files as TFTP, so the TFTP feature is still required even when no TFTP daemon is used for booting. There is no `httpboot` deployment feature yet (draft foremanctl#518), so on current builds this is a manual step: the proxy image has the module, the deployment cannot enable it. `templates` and `tftp` are available as deployment features (foremanctl >= 3.4), see below.
 
-What the role maintains (rendered from `foreman_deploy_networks` into `/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host`):
+## DHCP (Kea)
+`foreman_deploy_dhcp: true` makes this role maintain a **Kea** DHCPv4 server and gives the Smart Proxy the `dhcp_kea` provider, so Foreman owns the host reservations while this role owns the static configuration. Kea is the only DHCP server this role supports: ISC DHCP is end-of-life and no longer ships with EL10, and there is no provider selection.
 
-* one `subnet4` per network, with the first pool from `range_start`/`range_end` and `routers`, `domain-name` and `domain-name-servers` options
-* the HTTP control socket (`foreman_deploy_dhcp_api_address`/`_port`, HTTP basic auth) and the `lease-database` / `hosts-database` (PostgreSQL by default, memfile supported)
-* the `dhcp` firewalld service (67/udp, once `foreman_instance_deploy_interfaces` is set) and the API port — the API address, the Kea listen interfaces and the TFTP `servername` all derive from that list. Note the API port defaults to 8000, which is also the Smart Proxy's templates/httpboot port, so move it if you enable those
-* the `libdhcp_host_cmds.so` and `libdhcp_lease_cmds.so` hooks, which is what lets the Smart Proxy add and remove reservations
+The Kea side is rendered by the role from `foreman_deploy_networks` into `/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host`:
 
-What Satellite/Foreman maintains: reservations, created through the Smart Proxy's `dhcp_kea` provider against the Kea HTTP API. The role enables that provider through the deployment CLI rather than writing proxy configuration itself:
+* one `subnet4` per network with the first pool from `range_start`/`range_end` and the `routers`, `domain-name` and `domain-name-servers` options
+* the HTTP control socket (`foreman_deploy_dhcp_api_address`/`_port`, HTTP basic auth) and the `lease-database` / `hosts-database` (PostgreSQL by default, memfile supported), plus the `libdhcp_host_cmds.so` and `libdhcp_lease_cmds.so` hooks that let the Smart Proxy manage reservations
+* the `dhcp` firewalld service (67/udp, once `foreman_instance_deploy_interfaces` is set) and the API port. The API address, the Kea listen interfaces and the TFTP `servername` all derive from `foreman_instance_deploy_interfaces`; an empty list leaves Kea in API-only mode
+* `kea`, `kea-hooks` and, for the PostgreSQL backend, `python3-psycopg2`. When `foreman_deploy_dhcp_db_admin_password` is empty the admin password is read from the `postgresql-admin-password` podman secret that the containerized deployment already mounts into the PostgreSQL container
+
+The Smart Proxy side is a deployment feature, not something the role writes by hand (`foreman_deploy_dhcp_proxy_configure`):
 
 ```sh
 foremanctl deploy --add-feature dhcp \
   --foreman-proxy-dhcp-kea-url http://kea.example.com:8000/ \
-  --foreman-proxy-dhcp-kea-username kea --foreman-proxy-dhcp-kea-password …
+  --foreman-proxy-dhcp-kea-username kea --foreman-proxy-dhcp-kea-password … \
+  --foreman-proxy-dhcp-kea-verify-ssl false --foreman-proxy-dhcp-kea-http-timeout 5
 ```
 
-The role derives those arguments from `foreman_deploy_dhcp_proxy_url`, `foreman_deploy_dhcp_api_user` and `foreman_deploy_dhcp_api_password`, and adds `--flavor satellite` when `foreman_server_type` is `satellite`. This re-runs the deployment playbook, so it is idempotent but slow.
+The role derives those arguments from `foreman_deploy_dhcp_proxy_url`, `foreman_deploy_dhcp_api_user`, `foreman_deploy_dhcp_api_password`, `foreman_deploy_dhcp_verify_ssl` and `foreman_deploy_dhcp_http_timeout`, and adds `--flavor satellite` when `foreman_server_type` is `satellite`. The deployment renders `settings.d/dhcp.yml` (enables the module, provider fixed to `dhcp_kea`) and `settings.d/dhcp_kea.yml` (API URL and credentials) into the proxy container and restarts it.
 
-This requires a deployment with foremanctl#531 and smart-proxy 5.1 (the `dhcp_kea` provider and the `dhcp` feature); the role checks `{{ foreman_deploy_cli }} features` first and prints a warning instead of failing when the feature is missing. On such a deployment the proxy renders `settings.d/dhcp.yml` (enables the module, selects `dhcp_kea`) and `settings.d/dhcp_kea.yml` (API URL and credentials) from those parameters. On a build without it the only options are managing the Kea reservations yourself with the subnet set to `ipam: None`, or waiting for the update.
+What that requires, and what happens without it:
 
-Requirements and limitations (from the provider): Kea 3.0 or newer, global reservations are not supported, and only the first pool of each subnet is used. The role installs `kea` and `kea-hooks`, and `python3-psycopg2` when using the PostgreSQL backend; when `foreman_deploy_dhcp_db_admin_password` is left empty the admin password is read from the `postgresql-admin-password` podman secret that the containerized deployment already mounts into the PostgreSQL container, so no password needs to be stored in your variables; the Kea service itself is *not* started until `foreman_instance_deploy_interfaces` names at least one interface (an empty list only opens the API, which is enough to let Foreman manage reservations).
+* the `dhcp` deployment feature (foremanctl#531) and the `dhcp_kea` provider in the proxy (smart-proxy 5.1, merged 2026-11-23). The role probes `foreman_deploy_cli features` first and prints a warning instead of failing when the feature is missing
+* a proxy without the provider disables the whole module and logs `Disabling all modules in the group ['dhcp']: following providers are not available ['dhcp_kea']`, so no DHCP feature is advertised. Until the deployment is updated, the fallback is to manage the Kea reservations yourself and set the subnet to `ipam: None`
+* the API port defaults to 8000, the same port the proxy needs for `templates` and `httpboot`; move it with `foreman_deploy_dhcp_api_port` if you enable those
+* provider limitations: Kea 3.0 or newer, global reservations unsupported, only the first pool of each subnet is used
 
 ## TFTP
-`foreman_deploy_tftp: true` installs a TFTP server on `foreman_deploy_tftp_host` and enables the deployment's `tftp` feature, so Foreman can write the per-host boot files (`grub.cfg-<mac>`, `pxelinux.cfg/01-<mac>`) that the clients fetch.
+`foreman_deploy_tftp: true` installs a TFTP server on `foreman_deploy_tftp_host` and enables the deployment's `tftp` feature, so Foreman can write the per-host boot files (`grub.cfg-<mac>`, `pxelinux.cfg/01-<mac>`) that clients fetch.
 
 The role maintains the daemon, which the containerized deployment deliberately leaves alone:
 
 * the `tftp-server` package and the socket-activated `tftp.socket`
 * the TFTP root (`foreman_deploy_tftp_root`, default `/var/lib/tftpboot`); an empty directory is created, and an `ExecStart` override re-jails `in.tftpd` if you point it elsewhere
 * the `tftp` firewalld service (69/udp)
-* the TFTP `servername`, taken from the first of `foreman_instance_deploy_interfaces` (fallback: the default IPv4 address), so DHCP, DNS and TFTP all advertise the address on the provisioning network
+* the TFTP `servername`, taken from the first of `foreman_instance_deploy_interfaces` (fallback: the default IPv4 address), so DHCP and TFTP advertise the address on the provisioning network
 
-The deployment owns the proxy side through the `tftp` feature (foremanctl#975):
+The proxy side is a deployment feature again (`foreman_deploy_tftp_proxy_configure`, foremanctl#975, foremanctl >= 3.4):
 
 ```sh
 foremanctl deploy --add-feature tftp \
   --tftp-root /var/lib/tftpboot --tftp-servername <provisioning address>
 ```
 
-It chowns the root to the Smart Proxy container user, labels it `public_content_rw_t`, keeps the ownership across tmpfiles runs, mounts it into the proxy container and renders `settings.d/tftp.yml`. The role only enables that feature and warns instead of failing when the installed CLI does not provide it. The daemon itself stays read-only: the Smart Proxy writes the files, `in.tftpd` only serves them, which is why `tftp-server`'s default `--permissive --read-only` unit is left alone. For UEFI clients `Grub2 UEFI` expects `grub2/grubx64.efi` in that root; nothing ships it in a containerized deployment, so copy the binary from `grub2-efi-x64` (or provision it with `Grub2 UEFI HTTP` + the httpboot module instead).
+It chowns the root to the Smart Proxy container user, labels it `public_content_rw_t`, keeps that ownership across tmpfiles runs, mounts the root into the proxy container and renders `settings.d/tftp.yml`. The role no longer touches any of that: the old secret/drop-in approach is gone. It probes `foreman_deploy_cli features` and warns instead of failing when the installed CLI does not provide the feature.
+
+The daemon stays read-only: the Smart Proxy writes the files, `in.tftpd` only serves them, which is why `tftp-server`'s default `--permissive --read-only` unit is left alone. For UEFI clients `Grub2 UEFI` expects `grub2/grubx64.efi` in that root; nothing ships it in a containerized deployment, so copy it from `grub2-efi-x64` (or boot over HTTP with `Grub2 UEFI HTTP` once the httpboot module is enabled).
 
 ### Bug: Error creating OSes
 Remove all the OSes from Hosts -> Operating systems (you can't delete the one where the foreman server is in)
