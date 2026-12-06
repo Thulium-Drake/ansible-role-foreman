@@ -1,5 +1,19 @@
+{# The boot loader is what configure_tftp publishes into the TFTP root, the
+   server is the TFTP servername; HTTP Boot clients need the same file as a URL. #}
+{% set boot_file = 'grub2/grubx64.efi' -%}
+{% set next_server = foreman_deploy_tftp_servername | default(foreman_deploy_dhcp_api_address) -%}
+{% set http_boot_url = ('http://' ~ next_server ~ ':8000/httpboot/' ~ boot_file) if (foreman_deploy_httpboot | default(false)) else '' -%}
 {
   "Dhcp4": {
+    "authoritative": true,
+{# Reclamation rewrites expired leases with an optimistic UPDATE that matches on
+   the row's expire value. Packet threads doing the same update while the reclaim
+   cycle runs make that update miss and leave the lease unreclaimable
+   (ALLOC_ENGINE_V4_LEASE_RECLAMATION_FAILED), so keep the single-threaded mode in
+   which Kea stops processing packets during reclamation. #}
+    "multi-threading": {
+      "enable-multi-threading": false
+    },
     "interfaces-config": {
       "interfaces": {{ foreman_instance_deploy_interfaces | to_json }}
     },
@@ -31,6 +45,21 @@
         "library": "/usr/lib64/kea/hooks/libdhcp_pgsql.so"
       }{% endif %}
     ],
+{% if http_boot_url | length > 0 %}
+    "client-classes": [
+      {
+        "name": "HTTPBoot",
+        "test": "substring(option[60].hex, 0, 10) == 'HTTPClient'",
+        "boot-file-name": {{ http_boot_url | to_json }},
+        "option-data": [
+          {
+            "name": "boot-file-name",
+            "data": {{ http_boot_url | to_json }}
+          }
+        ]
+      }
+    ],
+{% endif %}
     "subnet4": [
 {% for network in foreman_deploy_networks %}
       {
@@ -48,13 +77,19 @@
           {
             "name": "domain-name-servers",
             "data": {{ (network['dns_primary'] ~ (',' ~ network['dns_secondary'] if network['dns_secondary'] is defined else '')) | to_json }}
-          }{% endif %}
+          }{% endif %},
+          {
+            "name": "boot-file-name",
+            "data": {{ boot_file | to_json }}
+          }
         ]{% if network['range_start'] is defined and network['range_end'] is defined %},
         "pools": [
           {
             "pool": {{ (network['range_start'] ~ ' - ' ~ network['range_end']) | to_json }}
           }
-        ]{% endif %}
+        ]{% endif %},
+        "next-server": {{ next_server | to_json }},
+        "boot-file-name": {{ boot_file | to_json }}
       }{% if not loop.last %},{% endif %}
 {% endfor %}
     ],
@@ -67,8 +102,8 @@
       "password": {{ foreman_deploy_dhcp_db_password | to_json }},
       "host": {{ foreman_deploy_dhcp_db_host | to_json }},
       "port": {{ foreman_deploy_dhcp_db_port }},
-      "max-reconnect-tries": 10,
-      "reconnect-wait-time": 1000
+      "max-reconnect-tries": {{ foreman_deploy_dhcp_db_max_reconnect_tries }},
+      "reconnect-wait-time": {{ foreman_deploy_dhcp_db_reconnect_wait_time }}
     },
     "hosts-database": {
       "type": "postgresql",
@@ -77,8 +112,8 @@
       "password": {{ foreman_deploy_dhcp_db_password | to_json }},
       "host": {{ foreman_deploy_dhcp_db_host | to_json }},
       "port": {{ foreman_deploy_dhcp_db_port }},
-      "max-reconnect-tries": 10,
-      "reconnect-wait-time": 1000
+      "max-reconnect-tries": {{ foreman_deploy_dhcp_db_max_reconnect_tries }},
+      "reconnect-wait-time": {{ foreman_deploy_dhcp_db_reconnect_wait_time }}
     },
 {% else %}
     "lease-database": {
@@ -100,7 +135,7 @@
             "output": "stdout"
           }
         ],
-        "severity": "INFO"
+        "severity": {{ foreman_deploy_dhcp_log_severity | default('INFO') | to_json }}
       }
     ]
   }

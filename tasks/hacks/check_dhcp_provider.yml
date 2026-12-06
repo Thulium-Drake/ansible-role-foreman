@@ -1,0 +1,132 @@
+---
+# Detects whether the Smart Proxy can actually use the Kea provider: the module has
+# to exist in the running container or in the image the deployment would use.
+# Sets foreman_hack_dhcp_supported and explains when it is not.
+- name: 'Check the deployment image settings'
+  ansible.builtin.stat:
+    path: "{{ foreman_augment_data_dir }}/vars/images.yml"
+  register: 'foreman_augment_images_file'
+
+# include_vars reads on the controller, the deployment data lives on the target.
+- name: 'Read the deployment image settings'
+  ansible.builtin.slurp:
+    src: "{{ foreman_augment_data_dir }}/vars/images.yml"
+  register: 'foreman_augment_images_raw'
+  when: foreman_augment_images_file['stat']['exists']
+
+- name: 'Parse the deployment image settings'
+  ansible.builtin.set_fact:
+    foreman_augment_images: "{{ foreman_augment_images_raw['content'] | b64decode | from_yaml }}"
+  when: foreman_augment_images_file['stat']['exists']
+
+- name: 'Check for a running Smart Proxy container'
+  ansible.builtin.command:
+    argv:
+      - 'podman'
+      - 'container'
+      - 'exists'
+      - 'foreman-proxy'
+  register: 'foreman_augment_proxy_container'
+  changed_when: false
+  failed_when: false
+
+- name: 'Check the Kea provider in the running Smart Proxy'
+  ansible.builtin.command:
+    argv:
+      - 'podman'
+      - 'exec'
+      - 'foreman-proxy'
+      - 'test'
+      - '-d'
+      - '/usr/share/foreman-proxy/modules/dhcp_kea'
+  register: 'foreman_augment_provider_container'
+  changed_when: false
+  failed_when: false
+  when: foreman_augment_proxy_container['rc'] == 0
+
+- name: 'Compose the Smart Proxy image reference'
+  ansible.builtin.set_fact:
+    foreman_augment_proxy_image_ref: >-
+      {{ foreman_augment_images.get('foreman_proxy_container_image', '') }}:{{
+      foreman_augment_images.get('container_tag_stream', '') }}
+  when:
+    - foreman_augment_proxy_container['rc'] != 0
+    - foreman_augment_images is defined
+    - foreman_augment_images is mapping
+    - foreman_augment_images.get('foreman_proxy_container_image') is not none
+    - foreman_augment_images.get('container_tag_stream') is not none
+
+- name: 'Check for the Smart Proxy image locally'
+  ansible.builtin.command:
+    argv:
+      - 'podman'
+      - 'image'
+      - 'exists'
+      - "{{ foreman_augment_proxy_image_ref }}"
+  register: 'foreman_augment_proxy_image'
+  changed_when: false
+  failed_when: false
+  when:
+    - foreman_augment_proxy_container['rc'] != 0
+    - (foreman_augment_proxy_image_ref | default('')) | length > 0
+
+- name: 'Check the Kea provider in the Smart Proxy image'
+  ansible.builtin.command:
+    argv:
+      - 'podman'
+      - 'run'
+      - '--rm'
+      - '--entrypoint'
+      - '/bin/sh'
+      - "{{ foreman_augment_proxy_image_ref }}"
+      - '-c'
+      - 'test -d /usr/share/foreman-proxy/modules/dhcp_kea'
+  register: 'foreman_augment_provider_image'
+  changed_when: false
+  failed_when: false
+  when:
+    - foreman_augment_proxy_container['rc'] != 0
+    - (foreman_augment_proxy_image_ref | default('')) | length > 0
+    - (foreman_augment_proxy_image['rc'] | default(1)) == 0
+
+- name: 'Record whether the Smart Proxy supports the Kea provider'
+  ansible.builtin.set_fact:
+    foreman_hack_dhcp_supported: >-
+      {{ ((foreman_augment_provider_container['rc'] | default(1)) == 0) or
+         ((foreman_augment_provider_image['rc'] | default(1)) == 0) }}
+
+- name: 'Report a Smart Proxy container without the Kea provider'
+  ansible.builtin.debug:
+    msg: >-
+      The running Smart Proxy container has no modules/dhcp_kea, so the dhcp
+      feature is not applied: the proxy would disable it again
+      ("following providers are not available ['dhcp_kea']"). Use a proxy image
+      built from smart-proxy >= 5.1, or the nightly image, before retrying.
+  when:
+    - foreman_augment_proxy_container['rc'] == 0
+    - (foreman_augment_provider_container['rc'] | default(1)) != 0
+
+- name: 'Report a Smart Proxy image without the Kea provider'
+  ansible.builtin.debug:
+    msg: >-
+      {{ foreman_augment_proxy_image_ref }} has no modules/dhcp_kea, so the dhcp
+      feature is not applied: the proxy would disable it again
+      ("following providers are not available ['dhcp_kea']"). Use a proxy image
+      built from smart-proxy >= 5.1, or the nightly image, before retrying.
+  when:
+    - foreman_augment_proxy_container['rc'] != 0
+    - (foreman_augment_proxy_image_ref | default('')) | length > 0
+    - (foreman_augment_proxy_image['rc'] | default(1)) == 0
+    - (foreman_augment_provider_image['rc'] | default(1)) != 0
+
+- name: 'Report a skipped Kea provider check'
+  ansible.builtin.debug:
+    msg: >-
+      Neither a running foreman-proxy container nor the image
+      {{ foreman_augment_proxy_image_ref | default('(unknown)') }} is present
+      locally, so the dhcp_kea provider could not be verified. Make sure the
+      image you deploy ships smart-proxy >= 5.1.
+  when:
+    - foreman_augment_proxy_container['rc'] != 0
+    - ((foreman_augment_proxy_image_ref | default('')) | length == 0) or
+      ((foreman_augment_proxy_image['rc'] | default(1)) != 0)

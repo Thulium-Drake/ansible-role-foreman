@@ -27,7 +27,7 @@
     - name: 'Point hostname at the primary IP address in /etc/hosts'
       ansible.builtin.lineinfile:
         path: '/etc/hosts'
-        regexp: "^\\s*{{ ansible_facts['default_ipv4']['address'] | regex_escape }}\\s+.*\\b{{ ansible_facts['fqdn'] | regex_escape }}\\b"
+        regexp: "^\\s*\\S+\\s+.*\\b{{ ansible_facts['fqdn'] | regex_escape }}\\b"
         line: "{{ ansible_facts['default_ipv4']['address'] }} {{ ansible_facts['fqdn'] }} {{ ansible_facts['hostname'] }}"
 
     - name: 'Run the containerized installer (see /var/log/foremanctl/foremanctl.log for details)'

@@ -12,7 +12,7 @@
     lifecycle_environment: "{{ hostgroup['lifecycle'] }}"
     activation_keys: "{{ hostgroup['activation_keys'] }}"
     content_view: "COV {{ hostgroup['name'] }}"
-    content_source: "{{ hostgroup['smart_proxy'] }}"
+    content_source: "{{ hostgroup['smart_proxy'] }}-pulp"
     domain: "{{ hostgroup['dns_zone'] }}"
     subnet: "{{ hostgroup['network'] }}"
     architecture: "{{ hostgroup['arch'][0] }}"

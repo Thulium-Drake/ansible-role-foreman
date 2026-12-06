@@ -1,0 +1,42 @@
+---
+- name: 'Set the hack staging paths'
+  ansible.builtin.set_fact:
+    foreman_augment_data_dir: "{{ foreman_augment_data_dir | default('/usr/share/foremanctl/src') }}"
+    foreman_augment_stage_dir: "{{ foreman_augment_stage_dir | default('/var/lib/foremanctl-augment') }}"
+
+- name: 'Check the installed deployment'
+  ansible.builtin.stat:
+    path: "{{ foreman_augment_data_dir }}/features.yaml"
+  register: 'foreman_augment_data'
+
+- name: 'Assert the deployment data directory'
+  ansible.builtin.assert:
+    that:
+      - foreman_augment_data['stat']['exists']
+    fail_msg: >-
+      {{ foreman_augment_data_dir }} holds no features.yaml; locate the package
+      data directory with `rpm -ql foremanctl | grep features.yaml` and set
+      foreman_augment_data_dir accordingly.
+
+- name: 'Ensure the hack staging directory'
+  ansible.builtin.file:
+    path: "{{ foreman_augment_stage_dir }}"
+    state: 'directory'
+    owner: 'root'
+    group: 'root'
+    mode: '0750'
+
+- name: 'Back up the files the hacks patch'
+  ansible.builtin.copy:
+    src: "{{ foreman_augment_data_dir }}/{{ backup.file }}"
+    dest: "{{ foreman_augment_data_dir }}/{{ backup.file }}.pre-augment"
+    remote_src: true
+    mode: '0644'
+    force: false
+  loop:
+    - file: 'features.yaml'
+    - file: 'roles/foreman_proxy/defaults/main.yaml'
+    - file: 'playbooks/_foreman_proxy/metadata.obsah.yaml'
+  loop_control:
+    loop_var: 'backup'
+    label: "{{ backup.file }}"

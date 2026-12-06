@@ -1,0 +1,75 @@
+---
+# Every port this role opens in firewalld lives here. The install flow includes
+# this for the base server ports, main.yml includes it again for a configuration
+# run where the ports of the DHCP and TFTP features are added as well.
+- name: 'Open the Satellite firewall profile'
+  ansible.posix.firewalld:
+    service: 'RH-Satellite-6'
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  when: foreman_server_type == 'satellite'
+
+- name: 'Open the base firewall services'
+  ansible.posix.firewalld:
+    service: "{{ service }}"
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  loop:
+    - 'http'
+    - 'https'
+  loop_control:
+    loop_var: 'service'
+
+- name: 'Open the base firewall ports'
+  ansible.posix.firewalld:
+    port: "{{ port }}"
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  loop:
+    - '8000/tcp'  # Smart Proxy HTTP for templates and httpboot
+    - '8443/tcp'  # Smart Proxy HTTPS
+    - '9090/tcp'  # Smart Proxy HTTPS port the module defaults use
+  loop_control:
+    loop_var: 'port'
+
+# The feature ports are only opened when the role is actually configuring that
+# feature, i.e. it is enabled and the deployment provides it. In the install
+# flow the *_supported facts are undefined, so only the base ports are opened.
+# main.yml includes this file before configure_tftp.yml runs, which is where
+# foreman_deploy_tftp_supported is computed, so it defaults to true here: a
+# deployment without the feature installs no daemon and the open port stays idle.
+- name: 'Open the firewall for Kea DHCP'
+  when:
+    - foreman_deploy_dhcp | bool
+    - foreman_instance_deploy_interfaces | length > 0
+  block:
+    - name: 'Allow DHCP through the firewall'
+      ansible.posix.firewalld:
+        service: 'dhcp'
+        permanent: true
+        immediate: true
+        state: 'enabled'
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+    - name: 'Allow the Kea API through the firewall'
+      ansible.posix.firewalld:
+        port: "{{ foreman_deploy_dhcp_api_port }}/tcp"
+        permanent: true
+        immediate: true
+        state: 'enabled'
+      when: foreman_deploy_dhcp_api_address != '127.0.0.1'
+      delegate_to: "{{ foreman_deploy_dhcp_host }}"
+
+- name: 'Allow TFTP through the firewall'
+  ansible.posix.firewalld:
+    service: 'tftp'
+    permanent: true
+    immediate: true
+    state: 'enabled'
+  when:
+    - foreman_deploy_tftp | bool
+    - foreman_deploy_tftp_supported | default(true) | bool
+  delegate_to: "{{ foreman_deploy_tftp_host }}"

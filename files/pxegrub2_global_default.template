@@ -14,7 +14,6 @@ echo Default PXE global template entry is set to '<%= global_setting("default_px
 
 <%= snippet "pxegrub2_mac" %>
 <%= snippet "pxegrub2_chainload" %>
-<%= snippet "pxegrub2_discovery_custom" %>
 
 <% unless @profiles.nil? -%>
 <% for profile in @profiles

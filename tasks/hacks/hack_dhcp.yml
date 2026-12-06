@@ -1,0 +1,90 @@
+---
+# Lab hack: DHCP with the Kea provider (foremanctl#531). The foremanctl side is
+# complete after this, but the Smart Proxy image must also ship modules/dhcp_kea
+# (smart-proxy >= 5.1 / develop), which verify.yml checks.
+- name: 'Set the DHCP hack sources'
+  ansible.builtin.set_fact:
+    foreman_hack_commit: '1e7038f13091c38cb5902c3f93e05a90f9b3ede9'
+    foreman_hack_files:
+      - 'roles/foreman_proxy/tasks/feature/dhcp.yaml'
+      - 'roles/foreman_proxy/templates/settings.d/dhcp.yml.j2'
+      - 'roles/foreman_proxy/templates/settings.d/dhcp_kea.yml.j2'
+
+- name: 'Create the staging directories'
+  ansible.builtin.file:
+    path: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item | dirname }}"
+    state: 'directory'
+    mode: '0750'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Download the feature files from the pull request commit'
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/theforeman/foremanctl/{{ foreman_hack_commit }}/src/{{ item }}"
+    dest: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item }}"
+    mode: '0644'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Install the feature task and template files'
+  ansible.builtin.copy:
+    src: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item }}"
+    dest: "{{ foreman_augment_data_dir }}/{{ item }}"
+    remote_src: true
+    mode: '0644'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Expose the dhcp feature'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/features.yaml"
+    marker: '# {mark} foremanctl-augment dhcp'
+    insertafter: 'EOF'
+    block: |
+      dhcp:
+        description: DHCP management
+        foreman_proxy:
+          plugin_name: dhcp
+        dependencies:
+          - foreman-proxy
+
+- name: 'Add the DHCP and Kea proxy defaults'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/roles/foreman_proxy/defaults/main.yaml"
+    marker: '# {mark} foremanctl-augment dhcp'
+    insertafter: 'EOF'
+    block: |
+      {% raw %}# DHCP settings
+      foreman_proxy_dhcp_provider: dhcp_kea
+      foreman_proxy_dhcp_subnets: []
+
+      # Kea DHCP provider settings
+      foreman_proxy_dhcp_kea_url: "{{ undef(hint='You must specify the Kea API URL') }}"
+      foreman_proxy_dhcp_kea_username: null # noqa: no-empty-defaults
+      foreman_proxy_dhcp_kea_password: null # noqa: no-empty-defaults
+      foreman_proxy_dhcp_kea_verify_ssl: true
+      foreman_proxy_dhcp_kea_http_timeout: 5{% endraw %}
+
+- name: 'Add the Kea DHCP deployment parameters'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/playbooks/_foreman_proxy/metadata.obsah.yaml"
+    marker: '# {mark} foremanctl-augment dhcp'
+    insertafter: '^variables:$'
+    block: |2
+        foreman_proxy_dhcp_kea_url:
+          parameter: --foreman-proxy-dhcp-kea-url
+          help: Kea DHCP HTTP API URL (e.g., http://kea.example.com)
+        foreman_proxy_dhcp_kea_username:
+          parameter: --foreman-proxy-dhcp-kea-username
+          help: HTTP Basic Auth username for Kea API
+        foreman_proxy_dhcp_kea_password:
+          parameter: --foreman-proxy-dhcp-kea-password
+          help: HTTP Basic Auth password for Kea API
+        foreman_proxy_dhcp_kea_verify_ssl:
+          parameter: --foreman-proxy-dhcp-kea-verify-ssl
+          help: "Verify SSL certificates when connecting to Kea (default: true)"
+          type: Boolean
+        foreman_proxy_dhcp_kea_http_timeout:
+          parameter: --foreman-proxy-dhcp-kea-http-timeout
+          help: "HTTP connect/read timeout for Kea API requests (default: 5 seconds)"
+        foreman_proxy_dhcp_subnets:
+          parameter: --foreman-proxy-dhcp-subnets
+          help: Restrict DHCP management to specific subnets (CIDR format)
+          action: append

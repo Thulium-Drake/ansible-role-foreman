@@ -1,0 +1,77 @@
+---
+# Lab hack: DNS (foremanctl#532), enabled with the nsupdate provider and an RNDC
+# key that is already on the system.
+- name: 'Set the DNS hack sources'
+  ansible.builtin.set_fact:
+    foreman_hack_commit: 'ef508bf01b07d905ba6a87c58e9c223a4f765912'
+    foreman_hack_files:
+      - 'roles/foreman_proxy/tasks/feature/dns.yaml'
+      - 'roles/foreman_proxy/tasks/feature/dns_nsupdate.yaml'
+      - 'roles/foreman_proxy/templates/settings.d/dns.yml.j2'
+      - 'roles/foreman_proxy/templates/settings.d/dns_nsupdate.yml.j2'
+
+- name: 'Create the staging directories'
+  ansible.builtin.file:
+    path: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item | dirname }}"
+    state: 'directory'
+    mode: '0750'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Download the feature files from the pull request commit'
+  ansible.builtin.get_url:
+    url: "https://raw.githubusercontent.com/theforeman/foremanctl/{{ foreman_hack_commit }}/src/{{ item }}"
+    dest: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item }}"
+    mode: '0644'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Install the feature task and template files'
+  ansible.builtin.copy:
+    src: "{{ foreman_augment_stage_dir }}/{{ foreman_hack_commit }}/src/{{ item }}"
+    dest: "{{ foreman_augment_data_dir }}/{{ item }}"
+    remote_src: true
+    mode: '0644'
+  loop: "{{ foreman_hack_files }}"
+
+- name: 'Expose the dns feature'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/features.yaml"
+    marker: '# {mark} foremanctl-augment dns'
+    insertafter: 'EOF'
+    block: |
+      dns:
+        description: DNS management
+        foreman_proxy:
+          plugin_name: dns
+
+- name: 'Add the DNS proxy defaults'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/roles/foreman_proxy/defaults/main.yaml"
+    marker: '# {mark} foremanctl-augment dns'
+    insertafter: 'EOF'
+    block: |
+      {% raw %}# DNS settings
+      foreman_proxy_dns_provider_list:
+        - dns_nsupdate
+      foreman_proxy_dns_provider: "{{ undef(hint='You must specify a DNS provider to use') }}"
+      foreman_proxy_dns_provider_name: "dns_{{ foreman_proxy_dns_provider }}"
+      foreman_proxy_dns_ttl: 86400{% endraw %}
+
+- name: 'Add the DNS deployment parameters'
+  ansible.builtin.blockinfile:
+    path: "{{ foreman_augment_data_dir }}/playbooks/_foreman_proxy/metadata.obsah.yaml"
+    marker: '# {mark} foremanctl-augment dns'
+    insertafter: '^variables:$'
+    block: |2
+        foreman_proxy_dns_provider:
+          parameter: --dns-provider
+          help: DNS provider to use.
+          choices:
+            - nsupdate
+        foreman_proxy_dns_nsupdate_keyfile:
+          parameter: --dns-nsupdate-keyfile
+          help: Key file to be used to authenticate with the DNS server
+          type: AbsolutePath
+        foreman_proxy_dns_server:
+          parameter: --dns-server
+          help: Hostname of the DNS server to communicate with
+          type: FQDN

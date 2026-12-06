@@ -1,0 +1,21 @@
+# Kea opens its lease and hosts databases while it starts and exits when the
+# first connection fails. The deployment's PostgreSQL runs in the Foreman pod,
+# which usually starts after kea-dhcp4 does, so wait for the port instead of
+# leaving the subnets without DHCP until the next manual start.
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStartPre=/bin/bash -c 'for i in $$(seq 1 {{ foreman_deploy_dhcp_db_start_timeout }}); do (echo > /dev/tcp/{{ foreman_deploy_dhcp_db_host }}/{{ foreman_deploy_dhcp_db_port }}) >/dev/null 2>&1 && exit 0; sleep 1; done; echo "kea-dhcp4: {{ foreman_deploy_dhcp_db_host }}:{{ foreman_deploy_dhcp_db_port }} did not accept connections within {{ foreman_deploy_dhcp_db_start_timeout }}s" >&2; exit 1'
+# The wait above has to fit in the start timeout, 90s by default.
+TimeoutStartSec={{ foreman_deploy_dhcp_db_start_timeout | int + 60 }}
+# The PostgreSQL backend renders timestamps with localtime_r() and sends them as
+# naive strings that the server parses in its session time zone. The deployment's
+# PostgreSQL runs with TimeZone=UTC, so Kea has to render them in UTC as well:
+# with a non-UTC host time zone the stored expire is offset, the WHERE clause of
+# every UPDATE shifts it a second time and no lease can be rewritten, which
+# breaks reclamation and renewals (ALLOC_ENGINE_V4_LEASE_RECLAMATION_FAILED).
+Environment=TZ=UTC
+Restart=on-failure
+RestartSec={{ foreman_deploy_dhcp_db_restart_delay }}

@@ -1,0 +1,25 @@
+---
+# Lab hacks for the containerized deployment: applies the features that are not in
+# the installed foremanctl release:
+#   - DNS foremanctl#532
+#   - HTTP Boot foremanctl#518
+#   - Kea DHCP foremanctl#531 (only when the proxy image ships dhcp_kea)
+# Run it with tasks_from: hacks.yml; it is not part of main.yml or install.yml.
+- name: 'Prepare the hack staging'
+  ansible.builtin.include_tasks: 'hacks/prepare.yml'
+
+- name: 'Apply the DNS hack'
+  ansible.builtin.include_tasks: 'hacks/hack_dns.yml'
+
+- name: 'Apply the HTTP Boot hack'
+  ansible.builtin.include_tasks: 'hacks/hack_httpboot.yml'
+
+- name: 'Check the Kea provider support'
+  ansible.builtin.include_tasks: 'hacks/check_dhcp_provider.yml'
+
+- name: 'Apply the Kea DHCP hack'
+  ansible.builtin.include_tasks: 'hacks/hack_dhcp.yml'
+  when: foreman_hack_dhcp_supported | bool
+
+- name: 'Verify the hacks'
+  ansible.builtin.include_tasks: 'hacks/verify.yml'

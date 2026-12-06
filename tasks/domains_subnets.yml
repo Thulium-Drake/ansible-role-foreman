@@ -1,4 +1,36 @@
 ---
+# The proxy associations are feature gated: Foreman rejects a domain or subnet that
+# points at a Smart Proxy without the matching feature, which is the normal case on
+# a containerized deployment that does not provide DHCP, DNS, TFTP or HTTP Boot.
+# Without DHCP the subnet is left unmanaged (ipam None) and hosts are expected to
+# use static addresses.
+- name: 'Retrieve the Smart Proxies'
+  theforeman.foreman.resource_info:
+    username: "{{ foreman_admin_user }}"
+    password: "{{ foreman_admin_password }}"
+    server_url: "{{ foreman_url }}"
+    validate_certs: "{{ foreman_validate_certs }}"
+    resource: 'smart_proxies'
+  register: 'foreman_smartproxy_info'
+
+# The API returns features as objects ({name: TFTP, id: 3, capabilities: []}),
+# the proxy associations below compare against their names.
+- name: 'Record the Smart Proxy features'
+  ansible.builtin.set_fact:
+    foreman_smartproxy_features: >-
+      {{ ((foreman_smartproxy_info['resources'] | default([]))
+          | selectattr('name', 'equalto', ansible_facts['fqdn']) | list | first | default({}))
+         .get('features', []) | map(attribute='name') | list }}
+
+- name: 'Report a Smart Proxy without usable features'
+  ansible.builtin.debug:
+    msg: >-
+      No features were read from the Smart Proxy {{ ansible_facts['fqdn'] }}, so
+      the domains and subnets are created without proxy associations. Check that
+      a Smart Proxy with that name exists (`hammer proxy list`) and reports its
+      features (`hammer proxy info --name {{ ansible_facts['fqdn'] }}`).
+  when: foreman_smartproxy_features | length == 0
+
 - name: 'Ensure Foreman Domains'
   theforeman.foreman.domain:
     username: "{{ foreman_admin_user }}"
@@ -10,7 +42,8 @@
     organizations:
       - "{{ foreman_organization }}"
     locations: "{{ zone['locations'] | default(foreman_locations) }}"
-    dns_proxy: "{{ zone['smart_proxy'] }}"
+    dns_proxy: >-
+      {{ zone['smart_proxy'] if 'DNS' in foreman_smartproxy_features else omit }}
     state: 'present'
   loop: "{{ foreman_deploy_networks }}"
   loop_control:
@@ -35,17 +68,31 @@
     dns_primary: "{{ network['dns_primary'] | default(omit) }}"
     dns_secondary: "{{ network['dns_secondary'] | default(omit) }}"
     cidr: "{{ network['address'] | ansible.utils.ipaddr('prefix') }}"
-    ipam: "{{ network['ipam'] | default(omit) }}"
+    ipam: >-
+      {{ 'None' if 'DHCP' not in foreman_smartproxy_features
+         else network['ipam'] | default(omit) }}
     mtu: "{{ network['mtu'] | default(omit) }}"
     vlanid: "{{ network['vlanid'] | default(omit) }}"
     from_ip: "{{ network['range_start'] | default(omit) }}"
     to_ip: "{{ network['range_end'] | default(omit) }}"
-    boot_mode: "{{ network['boot_mode'] | default('DHCP') }}"
-    dns_proxy: "{{ network['dns_proxy'] | default(network['smart_proxy']) }}"
-    dhcp_proxy: "{{ network['dhcp_proxy'] | default(network['smart_proxy']) }}"
-    tftp_proxy: "{{ network['tftp_proxy'] | default(network['smart_proxy']) }}"
-    httpboot_proxy: "{{ network['httpboot_proxy'] | default(network['smart_proxy']) }}"
-    template_proxy: "{{ network['template_proxy'] | default(network['smart_proxy']) }}"
+    boot_mode: >-
+      {{ network['boot_mode'] |
+         default('Static' if 'DHCP' not in foreman_smartproxy_features else 'DHCP') }}
+    dns_proxy: >-
+      {{ network['dns_proxy'] | default(network['smart_proxy'])
+         if 'DNS' in foreman_smartproxy_features else omit }}
+    dhcp_proxy: >-
+      {{ network['dhcp_proxy'] | default(network['smart_proxy'])
+         if 'DHCP' in foreman_smartproxy_features else omit }}
+    tftp_proxy: >-
+      {{ network['tftp_proxy'] | default(network['smart_proxy'])
+         if 'TFTP' in foreman_smartproxy_features else omit }}
+    httpboot_proxy: >-
+      {{ network['httpboot_proxy'] | default(network['smart_proxy'])
+         if 'HTTPBoot' in foreman_smartproxy_features else omit }}
+    template_proxy: >-
+      {{ network['template_proxy'] | default(network['smart_proxy'])
+         if 'Templates' in foreman_smartproxy_features else omit }}
     state: 'present'
   loop: "{{ foreman_deploy_networks }}"
   loop_control:

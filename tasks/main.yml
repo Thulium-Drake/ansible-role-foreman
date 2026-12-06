@@ -1,6 +1,44 @@
 ---
+# Tag scheme: every task belongs to one of the slices below, `always` runs with
+# any selection. `deployment` is the umbrella over the deployment pieces, the
+# narrow tags (pxe, httpboot, dns, dhcp, tftp, subnets, os, hostgroups) filter it.
+#   content      products, repositories, sync plan, proxy record/settings, and the
+#                whole content lifecycle (CVs, COVs, activation keys)
+#   cvs          content views and composite content views only
+#   activation_keys  activation keys and host collections only
+#   deployment   everything needed to deploy hosts
+#   settings     global Foreman settings outside the above
+#   auth         external authentication source and usergroups
+#   tls          WebUI TLS certificate rollout
 - name: 'Get Package Versions'
   ansible.builtin.package_facts:
+  tags: 'always'
+
+# One place for all ports; any of these selections opens what the role manages.
+- name: 'Open the firewall'
+  ansible.builtin.include_tasks:
+    file: 'firewall.yml'
+    apply:
+      tags: ['deployment', 'dhcp', 'tftp']
+  tags: ['deployment', 'dhcp', 'tftp']
+
+# The API calls below resolve the Foreman URL by name, so make sure the host's own
+# name maps to the current address in /etc/hosts instead of a stale or loopback
+# entry.
+- name: 'Ensure current IP is tied to hostname in /etc/hosts for DNS resolution check'
+  ansible.builtin.lineinfile:
+    path: '/etc/hosts'
+    regexp: '^\s*\S+\s+.*\b{{ ansible_facts["fqdn"] | regex_escape }}\b'
+    line: "{{ ansible_facts['default_ipv4']['address'] }} {{ ansible_facts['fqdn'] }} {{ ansible_facts['hostname'] }}"
+  tags: 'always'
+
+- name: 'Ensure hammer config folder'
+  ansible.builtin.file:
+    path: '/root/.hammer/cli.modules.d'
+    state: 'directory'
+    owner: 'root'
+    group: 'root'
+    mode: '0700'
   tags: 'always'
 
 - name: 'Ensure hammer credential file'
@@ -9,18 +47,30 @@
     content: |
       # Maintained by Ansible, YOUR CHANGES WILL BE LOST!
       :foreman:
+        :host: "{{ foreman_url }}"
         :username: '{{ foreman_admin_user }}'
         :password: '{{ foreman_admin_password }}'
     owner: 'root'
     group: 'root'
     mode: '0600'
   no_log: "{{ not foreman_debug }}"
+  tags: 'always'
+
+- name: 'Ensure hammer CA cert'
+  ansible.builtin.command: hammer --fetch-ca-cert {{ foreman_url }}
+  args:
+    creates: "/root/.hammer/certs/{{ foreman_url | urlsplit('hostname') }}_443.pem"
+  tags: 'always'
 
 - name: 'Update WebUI TLS certificates'
-  ansible.builtin.include_tasks: 'configure_custom_tls.yml'
+  ansible.builtin.include_tasks:
+    file: 'configure_custom_tls.yml'
+    apply:
+      tags: ['tls']
   vars:
     foreman_custom_webui_run_installer: true
   when: foreman_custom_webui_cert | length > 0
+  tags: ['tls']
 
 - name: 'Check input'
   ansible.builtin.assert:
@@ -29,6 +79,7 @@
       - foreman_download_policy in foreman_supported_download_policies
       - foreman_http_proxy_policy in foreman_supported_http_proxy_policies
       - foreman_authentication_type == 'none' or foreman_authentication_type in foreman_authentication_task_files
+  tags: 'always'
 
 - name: 'Disable automatic creation of new Operating Systems based on facts'
   theforeman.foreman.setting:
@@ -38,14 +89,12 @@
     validate_certs: "{{ foreman_validate_certs }}"
     name: 'ignore_facts_for_operatingsystem'
     value: true
+  tags: ['settings']
 
-- name: 'Ensure firewall ports'
-  ansible.builtin.include_tasks: 'install_foreman_common.yml'
-  when:
-    - foreman_server_type == 'foreman'
-
+# Everything below assumes the organization, locations and lifecycles exist.
 - name: 'Ensure Organizations, Locations and Lifecycles'
   ansible.builtin.import_tasks: 'organization_lifecycle.yml'
+  tags: 'always'
 
 - name: 'Update Foreman Server Smart Proxy Config'
   theforeman.foreman.smart_proxy:
@@ -60,13 +109,19 @@
       - "{{ foreman_organization }}"
     locations: "{{ foreman_locations }}"
     state: 'present'
+  tags: ['content']
 
 - name: 'Ensure Host Collections'
   ansible.builtin.import_tasks: 'host_collections.yml'
+  tags: ['content', 'activation_keys', 'hostgroups', 'deployment']
 
 - name: 'Configure HTTP proxy'
-  ansible.builtin.include_tasks: 'http_proxy.yml'
+  ansible.builtin.include_tasks:
+    file: 'http_proxy.yml'
+    apply:
+      tags: ['content']
   when: foreman_http_proxy_policy != 'none'
+  tags: ['content']
 
 - name: 'Set sync timeout for downloading content'
   theforeman.foreman.setting:
@@ -76,6 +131,7 @@
     validate_certs: "{{ foreman_validate_certs }}"
     name: 'sync_connect_timeout_v2'
     value: "{{ foreman_sync_timeout }}"
+  tags: ['content']
 
 - name: 'Ensure daily sync plan'
   theforeman.foreman.sync_plan:
@@ -90,27 +146,45 @@
     enabled: true
     sync_date: "{{ '2020-01-01 ' ~ foreman_daily_sync_time ~ ' UTC' }}"
     state: 'present'
+  tags: ['content']
 
 - name: 'Ensure Red Hat Products and Repositories'
-  ansible.builtin.include_tasks: 'products_redhat.yml'
+  ansible.builtin.include_tasks:
+    file: 'products_redhat.yml'
+    apply:
+      tags: ['content']
   when: foreman_configure_redhat_repos | bool
+  tags: ['content']
 
 - name: 'Ensure Products and Repositories'
   ansible.builtin.import_tasks: 'products.yml'
+  tags: ['content']
 
 - name: 'Ensure Content Views (CVs) and versions for Products'
-  ansible.builtin.include_tasks: 'cv_add_base_product.yml'
+  ansible.builtin.include_tasks:
+    file: 'cv_add_base_product.yml'
+    apply:
+      tags: ['content', 'cvs']
   loop: "{{ foreman_products | default([]) }}"
+  tags: ['content', 'cvs']
 
 - name: 'Ensure Content Views (CVs) and versions for other Content Views'
-  ansible.builtin.include_tasks: 'cv_add_base.yml'
+  ansible.builtin.include_tasks:
+    file: 'cv_add_base.yml'
+    apply:
+      tags: ['content', 'cvs']
   loop: "{{ foreman_content_views | default([]) }}"
+  tags: ['content', 'cvs']
 
 - name: 'Ensure Composite Content Views (COVs)'
   ansible.builtin.import_tasks: 'comp_content_views.yml'
+  tags: ['content', 'cvs']
 
 - name: 'Ensure Activation keys'
-  ansible.builtin.include_tasks: 'activation_keys.yml'
+  ansible.builtin.include_tasks:
+    file: 'activation_keys.yml'
+    apply:
+      tags: ['content', 'activation_keys']
   loop: >-
     {%- set results = [] -%}
     {%- for lifecycle in foreman_lifecycle + foreman_infrastructure_lifecycle -%}
@@ -122,29 +196,71 @@
     {{ results }}
   loop_control:
     loop_var: 'key_lifecycle'
+  tags: ['content', 'activation_keys']
 
 - name: 'Configure Host deployment'
   when: foreman_configure_deployment | bool
+  tags: ['deployment']
   block:
     - name: 'Configure Kea DHCP'
-      ansible.builtin.include_tasks: 'configure_dhcp.yml'
+      ansible.builtin.include_tasks:
+        file: 'configure_dhcp.yml'
+        apply:
+          tags: ['deployment', 'dhcp']
       when: foreman_deploy_dhcp | bool
+      tags: ['deployment', 'dhcp']
 
     - name: 'Configure TFTP'
-      ansible.builtin.include_tasks: 'configure_tftp.yml'
+      ansible.builtin.include_tasks:
+        file: 'configure_tftp.yml'
+        apply:
+          tags: ['deployment', 'tftp']
       when: foreman_deploy_tftp | bool
+      tags: ['deployment', 'tftp']
 
     - name: 'Configure PXE and HTTP Boot'
-      ansible.builtin.include_tasks: 'configure_pxe.yml'
+      ansible.builtin.include_tasks:
+        file: 'configure_pxe.yml'
+        apply:
+          tags: ['deployment', 'pxe']
+      tags: ['deployment', 'pxe']
+
+    - name: 'Configure HTTP Boot'
+      ansible.builtin.include_tasks:
+        file: 'configure_httpboot.yml'
+        apply:
+          tags: ['deployment', 'httpboot']
+      when: foreman_deploy_httpboot | bool
+      tags: ['deployment', 'httpboot']
+
+    - name: 'Configure DNS'
+      ansible.builtin.include_tasks:
+        file: 'configure_dns.yml'
+        apply:
+          tags: ['deployment', 'dns']
+      when: foreman_deploy_dns | bool
+      tags: ['deployment', 'dns']
 
     - name: 'Ensure Domains and Subnets'
-      ansible.builtin.include_tasks: 'domains_subnets.yml'
+      ansible.builtin.include_tasks:
+        file: 'domains_subnets.yml'
+        apply:
+          tags: ['deployment', 'subnets']
+      tags: ['deployment', 'subnets']
 
     - name: 'Ensure Installation Media and Operating Systems'
-      ansible.builtin.include_tasks: 'installmedia_os.yml'
+      ansible.builtin.include_tasks:
+        file: 'installmedia_os.yml'
+        apply:
+          tags: ['deployment', 'os']
+      tags: ['deployment', 'os']
 
     - name: 'Ensure Host Groups'
-      ansible.builtin.include_tasks: 'host_groups.yml'
+      ansible.builtin.include_tasks:
+        file: 'host_groups.yml'
+        apply:
+          tags: ['deployment', 'hostgroups']
+      tags: ['deployment', 'hostgroups']
 
     - name: 'Set Random Hostname generator to MAC based'
       theforeman.foreman.setting:
@@ -154,6 +270,7 @@
         validate_certs: "{{ foreman_validate_certs }}"
         name: 'name_generator_type'
         value: 'MAC-based'
+      tags: ['deployment', 'os']
 
 - name: 'Set Default Download Policies'
   theforeman.foreman.setting:
@@ -163,6 +280,7 @@
     validate_certs: "{{ foreman_validate_certs }}"
     name: 'default_download_policy'
     value: "{{ foreman_download_policy }}"
+  tags: ['content']
 
 - name: 'Set Smartproxy Default Download Policies'
   theforeman.foreman.setting:
@@ -172,12 +290,22 @@
     validate_certs: "{{ foreman_validate_certs }}"
     name: 'default_proxy_download_policy'
     value: "{{ foreman_smartproxy_download_policy }}"
+  tags: ['content']
 
 - name: 'Configure External authentication'
   when: foreman_authentication_type != 'none'
+  tags: ['auth']
   block:
     - name: 'Configure authentication source'
-      ansible.builtin.include_tasks: "configure_authentication_{{ foreman_authentication_task_files[foreman_authentication_type] }}.yml"
+      ansible.builtin.include_tasks:
+        file: "configure_authentication_{{ foreman_authentication_task_files[foreman_authentication_type] }}.yml"
+        apply:
+          tags: ['auth']
+      tags: ['auth']
 
     - name: 'Configure External usergroups'
-      ansible.builtin.include_tasks: 'configure_authentication_external_groups.yml'
+      ansible.builtin.include_tasks:
+        file: 'configure_authentication_external_groups.yml'
+        apply:
+          tags: ['auth']
+      tags: ['auth']

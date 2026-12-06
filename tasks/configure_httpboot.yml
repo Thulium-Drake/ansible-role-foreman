@@ -1,0 +1,117 @@
+---
+# HTTP Boot serves the same files as TFTP over the Smart Proxy's HTTP listener.
+# The feature itself is foremanctl#518, which is not merged yet, so a deployment
+# without it is reported and left untouched.
+- name: 'Check whether the deployment provides the httpboot feature'
+  ansible.builtin.command: "{{ foreman_deploy_cli }} features"
+  register: 'foremanctl_features'
+  changed_when: false
+  failed_when: false
+
+- name: 'Record the HTTP Boot feature availability'
+  ansible.builtin.set_fact:
+    foreman_deploy_httpboot_supported: >-
+      {{ (foremanctl_features['stdout_lines'] | default([]))
+         | select('search', '^httpboot\s') | list | length > 0 }}
+
+- name: 'Report a deployment without HTTP Boot support'
+  ansible.builtin.debug:
+    msg: >-
+      The installed deployment CLI has no `httpboot` feature, so nothing is
+      installed or changed: that needs foremanctl#518, which is not merged yet.
+      Enable `settings.d/httpboot.yml` in the proxy by hand until it lands.
+  when: not foreman_deploy_httpboot_supported | bool
+
+- name: 'Configure the HTTP Boot feature'
+  when: foreman_deploy_httpboot_supported | bool
+  block:
+    - name: 'Compose the HTTP Boot feature deploy arguments'
+      ansible.builtin.set_fact:
+        foreman_deploy_httpboot_argv: >-
+          {{ [foreman_deploy_cli, 'deploy', '--add-feature', 'httpboot']
+             + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
+
+    # Older/unpatched httpboot feature tasks mount the TFTP root next to the
+    # tftp feature, which podman rejects with "duplicate mount destination".
+    - name: 'Remove a duplicate HTTP Boot volume mount'
+      ansible.builtin.file:
+        path: '/etc/containers/systemd/foreman-proxy.container.d/httpboot-volume.conf'
+        state: 'absent'
+      register: 'httpboot_volume_removed'
+
+    - name: 'Reload systemd after removing the duplicate mount'  # noqa no-handler
+      ansible.builtin.systemd_service:
+        name: 'foreman-proxy'
+        daemon_reload: true
+      when: httpboot_volume_removed['changed'] | default(false)
+
+    - name: 'Enable the HTTP Boot feature'
+      ansible.builtin.command:
+        argv: "{{ foreman_deploy_httpboot_argv }}"
+      register: 'httpboot_feature_deploy'
+      changed_when: >-
+        httpboot_feature_deploy['stdout_lines']
+        | select('search', 'ok=')
+        | select('search', 'changed=[1-9][0-9]*')
+        | length > 0
+
+    # HTTP Boot has no CLI parameters; foremanctl mounts foreman_proxy_httpboot_
+    # root_dir into the proxy and renders settings.d/httpboot.yml from it.
+    - name: 'Check the HTTP Boot root matches the TFTP root'
+      ansible.builtin.debug:
+        msg: >-
+          The httpboot feature serves /var/lib/tftpboot, but the TFTP server here
+          uses {{ foreman_deploy_tftp_root }}. Point both at the same directory,
+          or set foreman_proxy_httpboot_root_dir in the deployment defaults.
+      when: foreman_deploy_tftp_root != '/var/lib/tftpboot'
+
+    - name: 'Check for a running Smart Proxy container'
+      ansible.builtin.command:
+        argv:
+          - 'podman'
+          - 'container'
+          - 'exists'
+          - 'foreman-proxy'
+      register: 'httpboot_proxy_container'
+      changed_when: false
+      failed_when: false
+
+    # HTTPBoot derives its URL from the proxy's HTTP listener, so without
+    # :http_port the firmware gets no URL to fetch.
+    - name: 'Check the Smart Proxy HTTP listener'
+      ansible.builtin.command:
+        argv:
+          - 'podman'
+          - 'exec'
+          - 'foreman-proxy'
+          - 'grep'
+          - '-q'
+          - '^:http_port:'
+          - '/etc/foreman-proxy/settings.yml'
+      register: 'httpboot_proxy_http_port'
+      changed_when: false
+      failed_when: false
+      when: httpboot_proxy_container['rc'] == 0
+
+    - name: 'Report a Smart Proxy without an HTTP listener'
+      ansible.builtin.debug:
+        msg: >-
+          The Smart Proxy has no :http_port in settings.yml, so the httpboot
+          feature cannot publish a URL and UEFI clients get nothing on port 8000.
+          Add :http_port: 8000 to /etc/foreman-proxy/settings.yml.
+      when:
+        - httpboot_proxy_container['rc'] == 0
+        - (httpboot_proxy_http_port['rc'] | default(1)) != 0
+
+    - name: 'Check the grub2 bootloader in the HTTP Boot root'
+      ansible.builtin.stat:
+        path: '/var/lib/tftpboot/grub2/grubx64.efi'
+      register: 'httpboot_grub'
+
+    - name: 'Report a missing grub2 bootloader'
+      ansible.builtin.debug:
+        msg: >-
+          /var/lib/tftpboot/grub2/grubx64.efi is missing, so UEFI HTTP Boot has
+          nothing to load. Copy it from grub2-efi-x64 (Secure Boot disabled) or
+          provide the signed shim and use Grub2 UEFI HTTPS SecureBoot.
+      when: not httpboot_grub['stat']['exists']

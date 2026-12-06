@@ -312,12 +312,11 @@ foreman_deploy_root_pass: 'SuperSecretPassword'
 foreman_deploy_dhcp: "{{ foreman_configure_deployment }}"
 foreman_deploy_dhcp_host: "{{ ansible_facts['fqdn'] }}"  # runs here, may be a separate system
 foreman_deploy_dhcp_api_address: "{{ foreman_instance_deploy_address }}"
-foreman_deploy_dhcp_api_port: 8000
-# NOTE: the API port is also the port the Smart Proxy uses for templates/httpboot
-# once those features are enabled; move it with foreman_deploy_dhcp_api_port then.
+foreman_deploy_dhcp_api_port: 18000  # 8000 is left to the Smart Proxy HTTP listener
 foreman_deploy_dhcp_api_user: 'kea'
 foreman_deploy_dhcp_api_password: 'changeme'  # <<<< ENCRYPTME
 foreman_deploy_dhcp_valid_lifetime: 3600
+foreman_deploy_dhcp_log_severity: 'INFO'  # DEBUG shows why a REQUEST is dropped
 
 # Reservations are kept in the hosts database. PostgreSQL matches the upstream
 # reference deployment; memfile works too but is not shared between systems.
@@ -330,6 +329,15 @@ foreman_deploy_dhcp_db_password: 'changeme'  # <<<< ENCRYPTME
 foreman_deploy_dhcp_db_admin_user: 'postgres'
 foreman_deploy_dhcp_db_admin_password: ''  # empty = read from the podman secret below
 
+# Kea opens both databases while it starts and exits when the first connection
+# fails. The deployment's PostgreSQL runs in the Foreman pod, which can be up
+# well after kea-dhcp4, so the unit waits for the port before it starts and
+# restarts when Kea still gives up.
+foreman_deploy_dhcp_db_start_timeout: 300  # seconds to wait for the port at service start
+foreman_deploy_dhcp_db_restart_delay: 10  # seconds between restarts of kea-dhcp4
+foreman_deploy_dhcp_db_max_reconnect_tries: 60  # retries once the connection is lost
+foreman_deploy_dhcp_db_reconnect_wait_time: 2000  # milliseconds between those retries
+
 # The containerized deployment mounts the PostgreSQL admin password into the
 # postgresql container as POSTGRESQL_ADMIN_PASSWORD from this podman secret.
 foreman_deploy_postgresql_secret: 'postgresql-admin-password'
@@ -338,15 +346,15 @@ foreman_deploy_postgresql_secret_host: "{{ inventory_hostname }}"
 # Smart Proxy side: enable the `dhcp` feature of the containerized deployment and
 # hand it the Kea connection details. foremanctl renders the proxy's dhcp.yml and
 # dhcp_kea.yml from these values (foremanctl#531, smart-proxy >= 5.1).
-foreman_deploy_dhcp_proxy_configure: true
 foreman_deploy_dhcp_proxy_url: "http://{{ foreman_deploy_dhcp_api_address }}:{{ foreman_deploy_dhcp_api_port }}/"
 foreman_deploy_dhcp_verify_ssl: false
 foreman_deploy_dhcp_http_timeout: 5
 
 ###
 # TFTP: serves the boot files that Foreman writes for PXE (and HTTP Boot)
-# clients. The Smart Proxy gets the tftp feature so it can write into the TFTP
-# root; the daemon stays read-only and is managed here.
+# clients. The daemon is managed here, while the Smart Proxy gets the tftp
+# feature (foremanctl#975), which owns the TFTP root and the proxy's tftp
+# settings.
 ###
 # Manage the TFTP server on foreman_deploy_tftp_host and point the Smart Proxy at it
 foreman_deploy_tftp: "{{ foreman_configure_deployment }}"
@@ -354,11 +362,29 @@ foreman_deploy_tftp_host: "{{ ansible_facts['fqdn'] }}"  # serves here, may be a
 foreman_deploy_tftp_package: 'tftp-server'
 foreman_deploy_tftp_root: '/var/lib/tftpboot'  # the vendor unit jails in.tftpd here
 foreman_deploy_tftp_servername: "{{ foreman_instance_deploy_address }}"
+# The bootloader has to be in the TFTP root for PXE and HTTP Boot; the package
+# provides /boot/efi/EFI/redhat/grubx64.efi.
+foreman_deploy_tftp_bootloader_package: 'grub2-efi-x64'
+foreman_deploy_tftp_bootloader_source: '/boot/efi/EFI/redhat/grubx64.efi'
 
-# Smart Proxy side: enable the `tftp` feature of the containerized deployment, which
-# owns the TFTP root (ownership, SELinux label, tmpfiles) and the proxy's tftp
-# settings (foremanctl#975). The daemon above stays externally managed.
-foreman_deploy_tftp_proxy_configure: true
+###
+# HTTP Boot: serves the TFTP root over the Smart Proxy's HTTP listener so UEFI
+# clients can boot without TFTP. Enabling this needs foremanctl#518, which is not
+# merged yet; the role also warns when the proxy has no HTTP listener on 8000 or
+# the grub2 bootloader is missing from the root.
+###
+foreman_deploy_httpboot: false  # opt-in: UEFI HTTP Boot instead of TFTP PXE
+###
+
+###
+# DNS: the Smart Proxy pushes A/PTR records to an existing BIND server over
+# RFC 2136, authenticated with the RNDC key that is already on the system. The
+# role does not run the DNS server and opens no port for it (nsupdate is
+# outbound). Enabling this needs foremanctl#532, which is not merged yet.
+###
+foreman_deploy_dns: "{{ foreman_configure_deployment }}"
+foreman_deploy_dns_keyfile: '/etc/rndc.key'  # RNDC key already placed on the system
+foreman_deploy_dns_server: "{{ ansible_facts['fqdn'] }}"  # FQDN of the BIND server accepting updates
 ###
 
 # Custom Partition Tables that can be assigned to an OS

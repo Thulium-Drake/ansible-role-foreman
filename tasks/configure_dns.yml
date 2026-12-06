@@ -1,0 +1,64 @@
+---
+# DNS: the Smart Proxy authenticates to an existing BIND server with the RNDC key
+# that is already on the system and creates A/PTR records over RFC 2136. The role
+# does not run the DNS server, it only enables the proxy's dns feature with the
+# nsupdate provider. That feature is foremanctl#532, which is not merged yet, so
+# a deployment without it is reported and left untouched.
+- name: 'Check whether the deployment provides the dns feature'
+  ansible.builtin.command: "{{ foreman_deploy_cli }} features"
+  register: 'foremanctl_features'
+  changed_when: false
+  failed_when: false
+
+- name: 'Record the DNS feature availability'
+  ansible.builtin.set_fact:
+    foreman_deploy_dns_supported: >-
+      {{ (foremanctl_features['stdout_lines'] | default([]))
+         | select('search', '^dns\s') | list | length > 0 }}
+
+- name: 'Report a deployment without DNS support'
+  ansible.builtin.debug:
+    msg: >-
+      The installed deployment CLI has no `dns` feature, so nothing is installed
+      or changed: that needs foremanctl#532, which is not merged yet. Point the
+      subnets at an existing DNS proxy until it lands.
+  when: not foreman_deploy_dns_supported | bool
+
+- name: 'Configure the DNS feature'
+  when: foreman_deploy_dns_supported | bool
+  block:
+    # foremanctl turns this file into a podman secret and mounts it into the
+    # proxy container as /etc/foreman-proxy/rndc.key.
+    - name: 'Check the RNDC key'
+      ansible.builtin.stat:
+        path: "{{ foreman_deploy_dns_keyfile }}"
+      register: 'dns_keyfile'
+
+    - name: 'Assert the RNDC key is usable'
+      ansible.builtin.assert:
+        that:
+          - dns_keyfile['stat']['exists']
+          - dns_keyfile['stat']['readable']
+        fail_msg: >-
+          The RNDC key {{ foreman_deploy_dns_keyfile }} is missing or not
+          readable; place it on the system before enabling DNS.
+
+    - name: 'Compose the DNS feature deploy arguments'
+      ansible.builtin.set_fact:
+        foreman_deploy_dns_argv: >-
+          {{ [foreman_deploy_cli, 'deploy',
+              '--add-feature', 'dns',
+              '--dns-provider', 'nsupdate',
+              '--dns-nsupdate-keyfile', foreman_deploy_dns_keyfile,
+              '--dns-server', foreman_deploy_dns_server]
+             + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
+
+    - name: 'Enable the DNS feature'
+      ansible.builtin.command:
+        argv: "{{ foreman_deploy_dns_argv }}"
+      register: 'dns_feature_deploy'
+      changed_when: >-
+        dns_feature_deploy['stdout_lines']
+        | select('search', 'ok=')
+        | select('search', 'changed=[1-9][0-9]*')
+        | length > 0

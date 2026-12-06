@@ -1,0 +1,24 @@
+---
+# Lab hack verification: the applied features must show up in `foremanctl features`.
+# dhcp is only expected when the proxy actually supports the dhcp_kea provider,
+# which check_dhcp_provider.yml decides.
+- name: 'Set the verification paths'
+  ansible.builtin.set_fact:
+    foreman_augment_data_dir: "{{ foreman_augment_data_dir | default('/usr/share/foremanctl/src') }}"
+
+- name: 'Read the applied feature list'
+  ansible.builtin.command: "{{ foreman_deploy_cli }} features"
+  register: 'foreman_augment_features'
+  changed_when: false
+
+- name: 'Assert the applied features are available'
+  ansible.builtin.assert:
+    that:
+      - foreman_augment_features['stdout_lines'] | select('search', '^dns\s') | list | length > 0
+      - foreman_augment_features['stdout_lines'] | select('search', '^httpboot\s') | list | length > 0
+      - (foreman_hack_dhcp_supported | default(false) | bool) or
+        (foreman_augment_features['stdout_lines'] | select('search', '^dhcp\s') | list | length == 0)
+    fail_msg: >-
+      The deployment does not list dns/httpboot; check that
+      {{ foreman_augment_data_dir }} is the data directory the CLI actually reads.
+    quiet: true

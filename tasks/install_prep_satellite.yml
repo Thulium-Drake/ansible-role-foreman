@@ -14,13 +14,6 @@
       - 'satellitectl'
     state: 'present'
 
-- name: 'Enable Satellite firewalld service'
-  ansible.posix.firewalld:
-    service: 'RH-Satellite-6'
-    state: 'enabled'
-    permanent: true
-    immediate: true
-
 - name: 'Log in to Red Hat Registry'
   containers.podman.podman_login:
     username: "{{ foreman_redhat_registry_user }}"

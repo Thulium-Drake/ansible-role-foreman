@@ -6,6 +6,7 @@
     name: "{{ foreman_repo_base_url }}/releases/{{ foreman_release_version }}/\
       el{{ ansible_facts['distribution_major_version'] }}/\
       {{ ansible_facts['architecture'] }}/foreman-release.rpm"
+    disable_gpg_check: true
     state: 'present'
 
 - name: 'Install the Katello release repository'
@@ -13,6 +14,7 @@
     name: "{{ foreman_repo_base_url }}/katello/{{ foreman_release_version }}/katello/\
       el{{ ansible_facts['distribution_major_version'] }}/\
       {{ ansible_facts['architecture'] }}/katello-repos-latest.rpm"
+    disable_gpg_check: true
     state: 'present'
 
 - name: 'Update packages'  # noqa package-latest
@@ -24,6 +26,7 @@
   ansible.builtin.package:
     name:
       - 'foremanctl'
+      - 'foreman-cli'
     state: 'present'
 
 # Upstream foremanctl picks its flavor from the deploy playbook, so no --flavor
