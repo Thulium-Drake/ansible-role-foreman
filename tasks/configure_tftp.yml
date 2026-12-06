@@ -58,11 +58,23 @@
         state: 'present'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
-    # Without a bootloader in the root neither PXE nor HTTP Boot can load anything.
+    # Without a bootloader in the root neither PXE nor HTTP Boot can load
+    # anything. The Smart Proxy writes the per-host grub.cfg-* next to it, so the
+    # directory has to exist (and be writable for it) before the first host is
+    # provisioned; a fresh deployment has the root but none of its subdirectories.
+    - name: 'Ensure the bootloader directory in the TFTP root'
+      ansible.builtin.file:
+        path: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_bootloader_dest | dirname }}"
+        state: 'directory'
+        owner: 'kea'
+        group: 'dhcpcd'
+        mode: '0755'
+      delegate_to: "{{ foreman_deploy_tftp_host }}"
+
     - name: 'Publish the grub2 bootloader in the TFTP root'
       ansible.builtin.copy:
         src: "{{ foreman_deploy_tftp_bootloader_source }}"
-        dest: "{{ foreman_deploy_tftp_root }}/grub2/grubx64.efi"
+        dest: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_bootloader_dest }}"
         remote_src: true
         mode: '0644'
       delegate_to: "{{ foreman_deploy_tftp_host }}"

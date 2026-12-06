@@ -2,8 +2,11 @@
 # The proxy associations are feature gated: Foreman rejects a domain or subnet that
 # points at a Smart Proxy without the matching feature, which is the normal case on
 # a containerized deployment that does not provide DHCP, DNS, TFTP or HTTP Boot.
-# Without DHCP the subnet is left unmanaged (ipam None) and hosts are expected to
-# use static addresses.
+# Without DHCP the subnet keeps Foreman's own addressing: IPAM falls back to
+# Internal DB, so Foreman assigns addresses from range_start/range_end at host
+# creation while the Smart Proxy stays out of it. Kea still hands out leases for
+# PXE, which is why its pool has to be disjoint from that range
+# (dhcp_range_start/dhcp_range_end).
 - name: 'Retrieve the Smart Proxies'
   theforeman.foreman.resource_info:
     username: "{{ foreman_admin_user }}"
@@ -69,8 +72,8 @@
     dns_secondary: "{{ network['dns_secondary'] | default(omit) }}"
     cidr: "{{ network['address'] | ansible.utils.ipaddr('prefix') }}"
     ipam: >-
-      {{ 'None' if 'DHCP' not in foreman_smartproxy_features
-         else network['ipam'] | default(omit) }}
+      {{ network['ipam'] | default('Internal DB' if 'DHCP' not in foreman_smartproxy_features
+                                   else omit) }}
     mtu: "{{ network['mtu'] | default(omit) }}"
     vlanid: "{{ network['vlanid'] | default(omit) }}"
     from_ip: "{{ network['range_start'] | default(omit) }}"

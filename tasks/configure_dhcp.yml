@@ -72,6 +72,27 @@
       boot; they just get no per-host reservations from Foreman.
   when: not foreman_deploy_dhcp_supported | bool
 
+# Without the provider the subnet keeps IPAM Internal DB, so Foreman assigns from
+# range_start/range_end while Kea leases addresses on its own. Those two ranges
+# have to be disjoint or a dynamic lease can take an address Foreman gave a host.
+- name: 'Warn about a Kea pool that overlaps the addresses Foreman assigns'
+  ansible.builtin.debug:
+    msg: >-
+      {{ network['name'] }}: Foreman hands out {{ network['range_start'] }}-{{ network['range_end'] }}
+      through Internal DB IPAM and Kea leases from the same range, because the
+      Smart Proxy cannot manage reservations. Set dhcp_range_start and
+      dhcp_range_end on this network to a disjoint range (for example the upper
+      half) so a dynamic lease cannot collide with an address Foreman already
+      assigned.
+  loop: "{{ foreman_deploy_networks }}"
+  loop_control:
+    loop_var: 'network'
+    label: "{{ network['name'] }}"
+  when:
+    - not (foreman_deploy_dhcp_supported | bool and foreman_deploy_dhcp_provider_available | bool)
+    - network['dhcp_range_start'] is not defined
+    - network['range_start'] is defined
+
 - name: 'Configure Kea and the DHCP feature'
   block:
     - name: 'Check Kea DHCP input'

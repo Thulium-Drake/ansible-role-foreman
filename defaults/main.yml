@@ -363,9 +363,11 @@ foreman_deploy_tftp_package: 'tftp-server'
 foreman_deploy_tftp_root: '/var/lib/tftpboot'  # the vendor unit jails in.tftpd here
 foreman_deploy_tftp_servername: "{{ foreman_instance_deploy_address }}"
 # The bootloader has to be in the TFTP root for PXE and HTTP Boot; the package
-# provides /boot/efi/EFI/redhat/grubx64.efi.
+# provides /boot/efi/EFI/redhat/grubx64.efi. The destination is relative to the
+# root and is what DHCP hands out as boot-file-name and what HTTP Boot serves.
 foreman_deploy_tftp_bootloader_package: 'grub2-efi-x64'
 foreman_deploy_tftp_bootloader_source: '/boot/efi/EFI/redhat/grubx64.efi'
+foreman_deploy_tftp_bootloader_dest: 'grub2/grubx64.efi'
 
 ###
 # HTTP Boot: serves the TFTP root over the Smart Proxy's HTTP listener so UEFI
@@ -383,8 +385,10 @@ foreman_deploy_httpboot: false  # opt-in: UEFI HTTP Boot instead of TFTP PXE
 # outbound). Enabling this needs foremanctl#532, which is not merged yet.
 ###
 foreman_deploy_dns: "{{ foreman_configure_deployment }}"
-foreman_deploy_dns_keyfile: '/etc/rndc.key'  # RNDC key already placed on the system
-foreman_deploy_dns_server: "{{ ansible_facts['fqdn'] }}"  # FQDN of the BIND server accepting updates
+foreman_deploy_dns_keyfile: '/etc/rndc.key'
+# The server that accepts the updates, i.e. the authoritative one for the zones.
+# Defaults to this host; set it when the DNS server runs elsewhere.
+foreman_deploy_dns_server: "{{ ansible_facts['fqdn'] }}"
 ###
 
 # Custom Partition Tables that can be assigned to an OS

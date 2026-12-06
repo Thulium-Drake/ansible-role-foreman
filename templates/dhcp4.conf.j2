@@ -1,6 +1,6 @@
 {# The boot loader is what configure_tftp publishes into the TFTP root, the
    server is the TFTP servername; HTTP Boot clients need the same file as a URL. #}
-{% set boot_file = 'grub2/grubx64.efi' -%}
+{% set boot_file = foreman_deploy_tftp_bootloader_dest -%}
 {% set next_server = foreman_deploy_tftp_servername | default(foreman_deploy_dhcp_api_address) -%}
 {% set http_boot_url = ('http://' ~ next_server ~ ':8000/httpboot/' ~ boot_file) if (foreman_deploy_httpboot | default(false)) else '' -%}
 {
@@ -62,6 +62,10 @@
 {% endif %}
     "subnet4": [
 {% for network in foreman_deploy_networks %}
+{# Foreman's Internal DB IPAM hands out range_start..range_end while Kea serves
+   the clients the proxy cannot reserve; dhcp_range_* keeps the two apart. #}
+{% set pool_start = network['dhcp_range_start'] | default(network['range_start']) %}
+{% set pool_end = network['dhcp_range_end'] | default(network['range_end']) %}
       {
         "id": {{ loop.index }},
         "subnet": {{ (network['address'] | ansible.utils.ipaddr('network/prefix')) | to_json }},
@@ -82,10 +86,10 @@
             "name": "boot-file-name",
             "data": {{ boot_file | to_json }}
           }
-        ]{% if network['range_start'] is defined and network['range_end'] is defined %},
+        ]{% if pool_start is defined and pool_end is defined %},
         "pools": [
           {
-            "pool": {{ (network['range_start'] ~ ' - ' ~ network['range_end']) | to_json }}
+            "pool": {{ (pool_start ~ ' - ' ~ pool_end) | to_json }}
           }
         ]{% endif %},
         "next-server": {{ next_server | to_json }},
