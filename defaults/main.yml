@@ -1,36 +1,32 @@
 ---
-# Admin credentials
-foreman_admin_user: 'admin'
-foreman_admin_password: 'secret'
+
+###
+# Deployment CLI and access
+###
 
 # Containerized deployment CLI (satellitectl on Satellite, a symlink to foremanctl)
 foreman_deploy_cli: '/usr/bin/foremanctl'
 
-# External authentication
-foreman_authentication_type: 'none'  # or 'ldap', 'ipa', or 'ipa_with_api'
-# 'ipa' authenticates the web UI only, 'ipa_with_api' also accepts Kerberos
-# tickets (or PAM credentials) on the API and thus for Hammer CLI.
-
-## Only when using FreeIPA (and the system is already a member of the IPA domain), exclusive with LDAP authentication
-foreman_ipa_server: 'ipa.example.com'              # hostname of the IPA server to which the Foreman server is joined
-                                                   # Ansible needs to have access to this server
-
-## LDAP authentication
-foreman_ldap_config:  # For a full example, please check theforeman.foreman.auth_source_ldap module documentation
-  name: 'Example LDAP'
-  host: 'ldap.example.com'
-
-## External usergroups (via LDAP or FreeIPA/EXTERNAL authentication)
-foreman_external_admin_group: 'org_foreman_admins'  # name of the group in the IPA domain
-foreman_admin_group: 'foreman_admins'               # name of the group in the Foreman Server
-foreman_admin_group_superuser: true                 # makes members of the group superuser in Foreman
-foreman_admin_group_roles: []                       # Which system roles to assign to members of this group
-                                                    # NOTE: setting superuser permissions nullifies this!
+# Enable to allow logging for tasks that can contain sensitive information
+foreman_debug: false
 
 # Server information
 foreman_url: 'https://foreman.example.com'
 foreman_server_type: 'foreman'  # or satellite
 foreman_validate_certs: false
+
+# Admin credentials
+foreman_admin_user: 'admin'
+foreman_admin_password: 'secret'
+
+###
+# Installation
+###
+
+# Upstream Foreman repositories, used by install_prep_foreman.yml. Satellite
+# installations use their own repositories instead.
+foreman_repo_base_url: 'https://yum.theforeman.org'
+foreman_release_version: '5.0'  # Foreman/Katello release series
 
 # Custom WebUI certificate
 # NOTE: Katello still uses it's own internal CA certificate for mTLS certificates for clients
@@ -39,27 +35,30 @@ foreman_custom_webui_cert: ''
 foreman_custom_webui_key: ''
 foreman_custom_webui_ca_bundle: ''
 
-# Upstream Foreman repositories, used by install_prep_foreman.yml. Satellite
-# installations use their own repositories instead.
-foreman_repo_base_url: 'https://yum.theforeman.org'
-foreman_release_version: '5.0'  # Foreman/Katello release series
-
-# Satellite installation information
-foreman_redhat_register_satellite: false       # Set to true to use credentials below to auto-register Satllite
-                                               # during installation.
-foreman_redhat_support_org_id: ''              # RH Organization ID
-foreman_redhat_support_activation_key: ''      # RH activation key
-foreman_redhat_support_user: ''                # RH support login name
-foreman_redhat_support_password: ''            # RH Support login password
+###
+# Organization and lifecycle
+###
 
 # Organization, Locations and Lifecycle path
 foreman_organization: 'Example-Org'
-foreman_smartproxy_download_policy: 'on_demand'
 foreman_locations:
   - 'Example Location'
   - 'Cloud/Other Location'  # Nested example
 
+# Set the environments in the order you wish to have them
+foreman_lifecycle:
+  - 'Library'  # Library entry is mandatory and _must_ be first!
+  - 'Development'
+  - 'QA'
+  - 'Production'
+
+# Set the environments for the Infrastructure environment
+foreman_infrastructure_lifecycle:
+  - 'Library'  # Library entry is mandatory and _must_ be first!
+  - 'Infra'
+
 foreman_download_policy: 'immediate'
+foreman_smartproxy_download_policy: 'on_demand'
 foreman_mirroring_policy: 'mirror_content_only'
 
 foreman_daily_sync_time: '00:00:00'  # Time to run the daily sync
@@ -71,11 +70,25 @@ foreman_run_content_sync: true       # Disable to skip content sync task during 
 foreman_publish_pause: 5             # Amount of minutes to wait when publishing new CV versions before
                                      # promoting COVs
 
+# Create a host collection for all lifecycle environments
+# The example below will result in the following collections
+# if used with the default lifecycle path:
+#
+# - centos7-development
+# - centos7-qa
+# - centos7-production
+foreman_host_collections_lifecycle:
+  - 'centos7'
+
+###
+# Content
+###
+
 # HTTP proxy information
 foreman_http_proxy_policy: 'none'  # or global_default_http_proxy
 foreman_http_proxy_url: ''         # e.g. 'http://proxy.example.com:3128'
-# foreman_http_proxy_username: ''
-# foreman_http_proxy_password: ''
+foreman_http_proxy_username: ''
+foreman_http_proxy_password: ''
 foreman_http_proxy_exceptions:
   - '*.example.com'
 
@@ -95,28 +108,6 @@ foreman_redhat_repositories: []
 #    repositories:                # Optional, which release and architecture you want to download
 #      - releasever: "7Server"    # When not defined, it will download all repos found under the label
 #        basearch: "x86_64"       #
-
-# Set the environments in the order you wish to have them
-foreman_lifecycle:
-  - 'Library'  # Library entry is mandatory and _must_ be first!
-  - 'Development'
-  - 'QA'
-  - 'Production'
-
-# Set the environments for the Infrastructure environment
-foreman_infrastructure_lifecycle:
-  - 'Library'  # Library entry is mandatory and _must_ be first!
-  - 'Infra'
-
-# Create a host collection for all lifecycle environments
-# The example below will result in the following collections
-# if used with the default lifecycle path:
-#
-# - centos7-development
-# - centos7-qa
-# - centos7-production
-foreman_host_collections_lifecycle:
-  - 'centos7'
 
 foreman_redhat_products: []
 # Below is an example of the base repos for RHEL8
@@ -198,11 +189,6 @@ foreman_composite_content_views: []
 # The name of the COV must contain the OS name as reported by facter and the major version
 # if you wish to also configure them for deployment (eg. CentOS8, RedHat7)
 
-#  - name: 'COV Example'
-#    components:
-#      - content_view: 'CV Example'
-#        latest: true
-
 # Activation keys to create, for each Lifecycle (except Library)
 # The key will always be associated with the Host Collection for it's Lifecycle
 #
@@ -234,7 +220,7 @@ foreman_activation_keys: []
 #     - 'COV OtherThing'
 
 ###
-# Deployment settings
+# Host deployment
 ###
 # Configure the required components etc. for Host Deployment
 foreman_configure_deployment: true
@@ -251,7 +237,7 @@ foreman_instance_deploy_address: "{{ ansible_facts[foreman_instance_deploy_inter
 # http://<smart proxy>:8000/httpboot/grub2/grubx64.efi, which requires the
 # Smart Proxy to have the httpboot feature and the subnet to have an HTTPBoot
 # proxy set. Use 'PXELinux BIOS' or 'Grub2 UEFI' if you boot over TFTP.
-foreman_default_pxe_loader: 'Grub2 UEFI HTTP'
+foreman_default_pxe_loader: 'Grub2 UEFI'
 
 ## Global network settings
 # These networks are made available in the Foreman infrastructure
@@ -302,6 +288,38 @@ foreman_deploy_networks:
 # If not set, will default to 'changemeNOW!'
 foreman_deploy_root_pass: 'SuperSecretPassword'
 
+# Custom Partition Tables that can be assigned to an OS
+# Note that all host groups descending from the OS will use
+# the same Partition Table!
+foreman_partition_tables: []
+
+# Operating systems to configure for deployment
+foreman_operating_systems:
+  - name: 'CentOS'   # Name as supplied by Facter, this will be combined with the Major version to a friendly name
+    major_version: 7
+    arch:
+      - 'x86_64'
+    os_family: 'Redhat'
+    partitions:
+      - 'Kickstart default'
+    root_pass: 'SuperSecretPassword'
+    parameters:
+      - name: 'remote_execution_create_user'
+        value: 'true'
+        parameter_type: 'boolean'
+      - name: 'remote_execution_ssh_user'
+        value: 'ansible'
+      - name: 'remote_execution_effective_user_method'
+        value: 'sudo'
+      - name: 'remote_execution_ssh_keys'
+        value: "{{ lookup('file', 'ssh_keys/ansible.pub') }}"
+    # Source to use for the OS installer
+    kickstart_repo: 'CentOS7-Base'  # Name of a repository which contains a kickstart tree, ususally this is the Base
+    kickstart: true  # Enable this to disable creating Installation media (which are not required if using kickstart)
+    # Alternatively when no Kickstart repo is available
+    # The URL below is the location of the CV 'CentOS7-Base' for the 'Example-Org' organization
+    # path: 'http://foreman.example.com/pulp/repos/Example-Org/Library/custom/CentOS7/CentOS7-Base/'
+
 ###
 # DHCP: Kea only. The role installs and maintains a Kea DHCPv4 server (subnets,
 # pools and options are rendered from foreman_deploy_networks) and gives the
@@ -312,7 +330,7 @@ foreman_deploy_root_pass: 'SuperSecretPassword'
 foreman_deploy_dhcp: "{{ foreman_configure_deployment }}"
 foreman_deploy_dhcp_host: "{{ ansible_facts['fqdn'] }}"  # runs here, may be a separate system
 foreman_deploy_dhcp_api_address: "{{ foreman_instance_deploy_address }}"
-foreman_deploy_dhcp_api_port: 18000  # 8000 is left to the Smart Proxy HTTP listener
+foreman_deploy_dhcp_api_port: 18000
 foreman_deploy_dhcp_api_user: 'kea'
 foreman_deploy_dhcp_api_password: 'changeme'  # <<<< ENCRYPTME
 foreman_deploy_dhcp_valid_lifetime: 3600
@@ -362,12 +380,23 @@ foreman_deploy_tftp_host: "{{ ansible_facts['fqdn'] }}"  # serves here, may be a
 foreman_deploy_tftp_package: 'tftp-server'
 foreman_deploy_tftp_root: '/var/lib/tftpboot'  # the vendor unit jails in.tftpd here
 foreman_deploy_tftp_servername: "{{ foreman_instance_deploy_address }}"
-# The bootloader has to be in the TFTP root for PXE and HTTP Boot; the package
-# provides /boot/efi/EFI/redhat/grubx64.efi. The destination is relative to the
-# root and is what DHCP hands out as boot-file-name and what HTTP Boot serves.
-foreman_deploy_tftp_bootloader_package: 'grub2-efi-x64'
-foreman_deploy_tftp_bootloader_source: '/boot/efi/EFI/redhat/grubx64.efi'
-foreman_deploy_tftp_bootloader_dest: 'grub2/grubx64.efi'
+# Both loaders are published into the TFTP root; Kea picks one per client from
+# the architecture the client announces in option 93 (RFC 4578). The paths are
+# relative to the root and are what DHCP hands out as boot-file-name and what
+# HTTP Boot serves over http://<proxy>:8000/httpboot/<path>.
+# UEFI (arch 6/7): grub from grub2-efi-x64, /boot/efi/EFI/redhat/grubx64.efi
+foreman_deploy_tftp_uefi_bootloader_package: 'grub2-efi-x64'
+foreman_deploy_tftp_uefi_bootloader_source: '/boot/efi/EFI/redhat/grubx64.efi'
+foreman_deploy_tftp_uefi_boot_file: 'grub2/grubx64.efi'
+# BIOS (arch 0): pxelinux and the modules its menu needs, from syslinux
+foreman_deploy_tftp_bios_bootloader_package: 'syslinux'
+foreman_deploy_tftp_bios_bootloader_source: '/usr/share/syslinux'
+foreman_deploy_tftp_bios_bootloader_files:
+  - 'pxelinux.0'
+  - 'ldlinux.c32'
+  - 'menu.c32'
+  - 'libutil.c32'
+foreman_deploy_tftp_bios_boot_file: 'pxelinux.0'
 
 ###
 # HTTP Boot: serves the TFTP root over the Smart Proxy's HTTP listener so UEFI
@@ -376,7 +405,6 @@ foreman_deploy_tftp_bootloader_dest: 'grub2/grubx64.efi'
 # the grub2 bootloader is missing from the root.
 ###
 foreman_deploy_httpboot: false  # opt-in: UEFI HTTP Boot instead of TFTP PXE
-###
 
 ###
 # DNS: the Smart Proxy pushes A/PTR records to an existing BIND server over
@@ -389,48 +417,34 @@ foreman_deploy_dns_keyfile: '/etc/rndc.key'
 # The server that accepts the updates, i.e. the authoritative one for the zones.
 # Defaults to this host; set it when the DNS server runs elsewhere.
 foreman_deploy_dns_server: "{{ ansible_facts['fqdn'] }}"
+
+###
+# Authentication
 ###
 
-# Custom Partition Tables that can be assigned to an OS
-# Note that all host groups descending from the OS will use
-# the same Partition Table!
-foreman_partition_tables: []
+# External authentication
+foreman_authentication_type: 'none'  # or 'ldap', 'ipa', or 'ipa_with_api'
+# 'ipa' authenticates the web UI only, 'ipa_with_api' also accepts Kerberos
+# tickets (or PAM credentials) on the API and thus for Hammer CLI.
 
-# Operating systems to configure for deployment
-foreman_operating_systems:
-  - name: 'CentOS'   # Name as supplied by Facter, this will be combined with the Major version to a friendly name
-    major_version: 7
-    arch:
-      - 'x86_64'
-    os_family: 'Redhat'
-    partitions:
-      - 'Kickstart default'
-    root_pass: 'SuperSecretPassword'
-    parameters:
-      - name: 'remote_execution_create_user'
-        value: 'true'
-        parameter_type: 'boolean'
-      - name: 'remote_execution_ssh_user'
-        value: 'ansible'
-      - name: 'remote_execution_effective_user_method'
-        value: 'sudo'
-      - name: 'remote_execution_ssh_keys'
-        value: "{{ lookup('file', 'ssh_keys/ansible.pub') }}"
-    # Source to use for the OS installer
-    kickstart_repo: 'CentOS7-Base'  # Name of a repository which contains a kickstart tree, ususally this is the Base
-    kickstart: true  # Enable this to disable creating Installation media (which are not required if using kickstart)
-    # Alternatively when no Kickstart repo is available
-    # The URL below is the location of the CV 'CentOS7-Base' for the 'Example-Org' organization
-    # path: 'http://foreman.example.com/pulp/repos/Example-Org/Library/custom/CentOS7/CentOS7-Base/'
+## Only when using FreeIPA (and the system is already a member of the IPA domain), exclusive with LDAP authentication
+foreman_ipa_server: 'ipa.example.com'              # hostname of the IPA server to which the Foreman server is joined
+                                                   # Ansible needs to have access to this server
 
-## end of global settings
+## LDAP authentication
+foreman_ldap_config:  # For a full example, please check theforeman.foreman.auth_source_ldap module documentation
+  name: 'Example LDAP'
+  host: 'ldap.example.com'
 
-## Foreman instance settings
-# Smart Proxy Settings (Smart Proxies only)
+## External usergroups (via LDAP or FreeIPA/EXTERNAL authentication)
+foreman_external_admin_group: 'org_foreman_admins'  # name of the group in the IPA domain
+foreman_admin_group: 'foreman_admins'               # name of the group in the Foreman Server
+foreman_admin_group_superuser: true                 # makes members of the group superuser in Foreman
+foreman_admin_group_roles: []                       # Which system roles to assign to members of this group
+                                                    # NOTE: setting superuser permissions nullifies this!
+
+###
+# Smart Proxy record of this server
+###
 foreman_smart_proxy_location: 'Example Location'
 foreman_smart_proxy_lifecycles: "{{ foreman_lifecycle + foreman_infrastructure_lifecycle | unique }}"
-
-## end of instance settings
-
-# Enable to allow logging for tasks that can contain sensitive information
-foreman_debug: false

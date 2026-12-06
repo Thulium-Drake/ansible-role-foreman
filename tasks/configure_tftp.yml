@@ -52,31 +52,44 @@
         mode: '0755'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
-    - name: 'Install the grub2 EFI bootloader'
+    - name: 'Install the bootloaders'
       ansible.builtin.package:
-        name: "{{ foreman_deploy_tftp_bootloader_package }}"
+        name: "{{ [foreman_deploy_tftp_uefi_bootloader_package,
+          foreman_deploy_tftp_bios_bootloader_package] }}"
         state: 'present'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
     # Without a bootloader in the root neither PXE nor HTTP Boot can load
-    # anything. The Smart Proxy writes the per-host grub.cfg-* next to it, so the
-    # directory has to exist (and be writable for it) before the first host is
-    # provisioned; a fresh deployment has the root but none of its subdirectories.
-    - name: 'Ensure the bootloader directory in the TFTP root'
+    # anything. The Smart Proxy writes the per-host grub.cfg-* next to the UEFI
+    # loader, so the directory has to exist (and be writable for it) before the
+    # first host is provisioned; a fresh deployment has the root but none of its
+    # subdirectories.
+    - name: 'Ensure the UEFI bootloader directory in the TFTP root'
       ansible.builtin.file:
-        path: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_bootloader_dest | dirname }}"
+        path: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_uefi_boot_file | dirname }}"
         state: 'directory'
         owner: 'kea'
         group: 'dhcpcd'
         mode: '0755'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
-    - name: 'Publish the grub2 bootloader in the TFTP root'
+    - name: 'Publish the UEFI bootloader in the TFTP root'
       ansible.builtin.copy:
-        src: "{{ foreman_deploy_tftp_bootloader_source }}"
-        dest: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_bootloader_dest }}"
+        src: "{{ foreman_deploy_tftp_uefi_bootloader_source }}"
+        dest: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_uefi_boot_file }}"
         remote_src: true
         mode: '0644'
+      delegate_to: "{{ foreman_deploy_tftp_host }}"
+
+    # pxelinux.0 needs its modules in the same directory; the global PXELinux
+    # template uses menu.c32, which needs libutil.c32.
+    - name: 'Publish the BIOS bootloader in the TFTP root'
+      ansible.builtin.copy:
+        src: "{{ foreman_deploy_tftp_bios_bootloader_source }}/{{ item }}"
+        dest: "{{ foreman_deploy_tftp_root }}/{{ item }}"
+        remote_src: true
+        mode: '0644'
+      loop: "{{ foreman_deploy_tftp_bios_bootloader_files }}"
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
     # The vendor unit jails in.tftpd to /var/lib/tftpboot (%S/tftpboot) and
