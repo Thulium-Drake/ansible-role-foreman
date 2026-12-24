@@ -150,7 +150,7 @@ The daemon stays read-only — the proxy writes the files and `in.tftpd` only se
 
 Kea is the only DHCP server this role supports: ISC DHCP is end-of-life and no longer ships with EL10, and there is no provider selection.
 
-The role renders `/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host` from `foreman_deploy_networks`: one `subnet4` per network with the first pool and the `routers`, `domain-name` and `domain-name-servers` options, an HTTP control socket, the `lease-database`/`hosts-database` and the `host_cmds`/`lease_cmds` hooks that let the Smart Proxy manage reservations. The boot chain is derived rather than configurable: `next-server` is the TFTP servername and the boot file comes from the loaders the TFTP slice publishes, chosen per client by architecture — a UEFI client (option 93 arch 6/7/9) receives grub, everyone else receives pxelinux (`PXELinux BIOS` in Foreman terms). Both are also sent as option 67 because EDK2's HTTP Boot client reads the URI from there and ignores the BOOTP `file` field. A client asking for an address Kea did not offer gets a NAK, not silence.
+The role renders `/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host` from `foreman_deploy_networks`: one `subnet4` per network with the first pool and the `routers`, `domain-name` and `domain-name-servers` options, an HTTP control socket, the `lease-database`/`hosts-database` and the `host_cmds`/`lease_cmds` hooks that let the Smart Proxy manage reservations. The boot chain is derived rather than configurable: `next-server` is the TFTP servername and the boot file comes from the loaders the TFTP slice publishes, chosen per client by architecture — a UEFI client (option 93 arch 6/7/9) receives grub, everyone else receives pxelinux (`PXELinux BIOS` in Foreman terms). The boot file is also sent as option 67 because EDK2's HTTP Boot client reads the URI from there and ignores the BOOTP `file` field; that option has to be set in the classes, since Kea gives subnet `option-data` precedence over client classes (host reservation > pool > subnet > shared network > class > global) while the BOOTP `file` field goes the other way round. A client asking for an address Kea did not offer gets a NAK, not silence.
 
 Kea opens both databases while it starts and exits when the first connection fails, so a `kea-dhcp4` drop-in waits for the PostgreSQL port (`foreman_deploy_dhcp_db_start_timeout`) and restarts the unit on failure. The same drop-in sets `TZ=UTC`: the PostgreSQL backend renders lease timestamps with `localtime_r()` and sends naive strings that the server parses in its session time zone. With a host time zone that differs from the database's, every stored `expire` is offset, the `WHERE expire = …` of each lease UPDATE misses, and reclamation as well as renewals fail with `ALLOC_ENGINE_V4_LEASE_RECLAMATION_FAILED`. The role asserts that the database session offset is zero now and in half a year.
 
@@ -181,12 +181,12 @@ Only the composites are associated with clients. The base content views stay in 
 
 ## Unsupported hacks (but upcoming upstream features)
 
-`tasks/hacks.yml` is not part of the normal task flow. It applies the deployment features that are not in the installed release yet:
+`tasks/hacks.yml` is not part of the normal task flow. It applies the deployment features that are not in the installed release yet, by patching the installed foremanctl tree in place, and then verifies what landed — that `foremanctl features` lists the new features, and whether the proxy image ships the required gems:
+
   * DNS (foremanctl#532)
   * HTTP Boot (foremanctl#518)
+  * TFTP (foremanctl#975), only on foremanctl < 3.4: it is merged, and 3.4.0 already mounts the TFTP root itself, so applying the hack there would duplicate the mount
   * Kea DHCP (foremanctl#531), also depends on `dhcp_kea` gems in the `foreman-proxy` image
-
-It by patching the installed foremanctl tree in place, and then verifies what landed: that `foremanctl features` lists the new features, and whether the proxy image ships the required gems.
 
 ```yaml
 - hosts: 'foreman'

@@ -61,9 +61,10 @@
         ]
       },
 {% endif %}
-{# UEFI clients get grub from the grub2 directory, everything else falls back to
-   the subnet values below, which is pxelinux for BIOS. HTTP Boot clients keep
-   their URL, so they are excluded here when that class exists. #}
+{# UEFI clients get grub from the grub2 directory. Option 67 has to come from a
+   class as well: a subnet-level option-data entry would outrank the classes
+   (host reservation > pool > subnet > shared network > class > global), while
+   the BOOTP file field is the other way around. #}
       {
         "name": "UEFI",
         "test": "(option[93].hex == 0x0006 or option[93].hex == 0x0007 or option[93].hex == 0x0009){{ " and not member('HTTPBoot')" if http_boot_url | length > 0 else '' }}",
@@ -72,6 +73,17 @@
           {
             "name": "boot-file-name",
             "data": {{ uefi_boot_file | to_json }}
+          }
+        ]
+      },
+      {
+        "name": "BIOS",
+        "test": "not member('UEFI'){{ " and not member('HTTPBoot')" if http_boot_url | length > 0 else '' }}",
+        "boot-file-name": {{ bios_boot_file | to_json }},
+        "option-data": [
+          {
+            "name": "boot-file-name",
+            "data": {{ bios_boot_file | to_json }}
           }
         ]
       }
@@ -97,11 +109,7 @@
           {
             "name": "domain-name-servers",
             "data": {{ (network['dns_primary'] ~ (',' ~ network['dns_secondary'] if network['dns_secondary'] is defined else '')) | to_json }}
-          }{% endif %},
-          {
-            "name": "boot-file-name",
-            "data": {{ bios_boot_file | to_json }}
-          }
+          }{% endif %}
         ]{% if pool_start is defined and pool_end is defined %},
         "pools": [
           {

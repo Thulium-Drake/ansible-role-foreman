@@ -16,9 +16,10 @@
     that:
       - foreman_augment_features['stdout_lines'] | select('search', '^dns\s') | list | length > 0
       - foreman_augment_features['stdout_lines'] | select('search', '^httpboot\s') | list | length > 0
+      - foreman_augment_features['stdout_lines'] | select('search', '^tftp\s') | list | length > 0
       - (foreman_hack_dhcp_supported | default(false) | bool) or
         (foreman_augment_features['stdout_lines'] | select('search', '^dhcp\s') | list | length == 0)
     fail_msg: >-
-      The deployment does not list dns/httpboot; check that
+      The deployment does not list dns/httpboot/tftp; check that
       {{ foreman_augment_data_dir }} is the data directory the CLI actually reads.
     quiet: true

@@ -40,3 +40,73 @@
   loop_control:
     loop_var: 'backup'
     label: "{{ backup.file }}"
+
+# The hack list is a moving target: features land in foremanctl and the hacks then
+# overwrite newer files with the pull-request content. Deciding whether a build
+# provides a feature takes two facts, because `foremanctl features` reports what
+# the file currently says, including entries an earlier hack added:
+#   - the pristine copy saved by the first run holds the build's own list
+#   - an augment marker in the current file means the entry came from a hack
+# A feature counts as missing only when the build lacked it and the hack is still
+# in place, or when neither added it. That keeps a hack-provided feature applied
+# while letting a newer build (which replaced the file) win over a stale backup.
+- name: 'Check for the pristine feature list'
+  ansible.builtin.stat:
+    path: "{{ foreman_augment_data_dir }}/features.yaml.pre-augment"
+  register: 'foreman_hack_pristine_file'
+
+- name: 'Read the pristine and current feature lists'
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  register: 'foreman_hack_feature_lists'
+  loop:
+    - "{{ foreman_augment_data_dir }}/features.yaml"
+    - "{{ foreman_augment_data_dir }}/features.yaml{{ '.pre-augment' if foreman_hack_pristine_file['stat']['exists'] else '' }}"
+
+- name: 'Record the features the build and the hacks provide'
+  ansible.builtin.set_fact:
+    foreman_hack_current_features: >-
+      {{ (foreman_hack_feature_lists['results'][0]['content'] | b64decode | from_yaml) | list }}
+    foreman_hack_pristine_features: >-
+      {{ (foreman_hack_feature_lists['results'][1]['content'] | b64decode | from_yaml) | list }}
+    foreman_hack_augmented: >-
+      {{ (foreman_hack_feature_lists['results'][0]['content'] | b64decode).splitlines()
+         | select('search', '^# BEGIN foremanctl-augment ')
+         | map('replace', '# BEGIN foremanctl-augment ', '')
+         | list }}
+
+- name: 'Record which hacks are still needed'
+  ansible.builtin.set_fact:
+    foreman_hack_needs_dns: >-
+      {{ 'dns' not in foreman_hack_pristine_features and
+         ('dns' not in foreman_hack_current_features or 'dns' in foreman_hack_augmented) }}
+    foreman_hack_needs_httpboot: >-
+      {{ 'httpboot' not in foreman_hack_pristine_features and
+         ('httpboot' not in foreman_hack_current_features or 'httpboot' in foreman_hack_augmented) }}
+    foreman_hack_needs_tftp: >-
+      {{ 'tftp' not in foreman_hack_pristine_features and
+         ('tftp' not in foreman_hack_current_features or 'tftp' in foreman_hack_augmented) }}
+    foreman_hack_needs_dhcp: >-
+      {{ 'dhcp' not in foreman_hack_pristine_features and
+         ('dhcp' not in foreman_hack_current_features or 'dhcp' in foreman_hack_augmented) }}
+
+- name: 'Record the features the deployment already provides'
+  ansible.builtin.set_fact:
+    foreman_hack_present: >-
+      {{ (['dns'] if not foreman_hack_needs_dns | bool else []) +
+         (['httpboot'] if not foreman_hack_needs_httpboot | bool else []) +
+         (['tftp'] if not foreman_hack_needs_tftp | bool else []) +
+         (['dhcp'] if not foreman_hack_needs_dhcp | bool else []) }}
+
+- name: 'Report the hacks that are skipped'
+  ansible.builtin.debug:
+    msg: "already provided by the deployment, hack skipped: {{ foreman_hack_present }}"
+  when: foreman_hack_present | length > 0
+
+# A drop-in from an earlier run would duplicate the mount the deployment makes
+# itself once it provides the tftp feature.
+- name: 'Remove the TFTP hack mount when the deployment mounts the root itself'
+  ansible.builtin.file:
+    path: '/etc/containers/systemd/foreman-proxy.container.d/tftp-volume.conf'
+    state: 'absent'
+  when: not foreman_hack_needs_tftp | bool

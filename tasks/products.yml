@@ -61,8 +61,8 @@
     organization: "{{ foreman_organization }}"
     download_policy: >-
       {{ (repo[0]['type'] == 'docker' or repo[0]['type'] == 'file')
-      | ternary(omit, repo[0]['download_policy'])
-      | default(foreman_download_policy) }}
+      | ternary(omit, repo[1]['download_policy'] | default(repo[0]['download_policy'], true)
+      | default(foreman_download_policy, true)) }}
     download_concurrency: "{{ repo[0]['download_concurrency'] | default(omit) }}"
     http_proxy_policy: "{{ repo[1]['http_proxy_policy'] | default(foreman_http_proxy_policy) }}"
     http_proxy: "{{ repo[1]['http_proxy'] | default(omit) }}"

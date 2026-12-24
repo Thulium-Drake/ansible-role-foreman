@@ -42,13 +42,12 @@
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
     # Ownership belongs to the tftp feature, which hands the root to the Smart
-    # Proxy container user; managing it here would flip it back on every run.
+    # Proxy container user; setting it here would flip it back on every run and
+    # take away the proxy's write access.
     - name: 'Ensure the TFTP root'
       ansible.builtin.file:
         path: "{{ foreman_deploy_tftp_root }}"
         state: 'directory'
-        owner: 'kea'
-        group: 'dhcpcd'
         mode: '0755'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 
@@ -68,8 +67,6 @@
       ansible.builtin.file:
         path: "{{ foreman_deploy_tftp_root }}/{{ foreman_deploy_tftp_uefi_boot_file | dirname }}"
         state: 'directory'
-        owner: 'kea'
-        group: 'dhcpcd'
         mode: '0755'
       delegate_to: "{{ foreman_deploy_tftp_host }}"
 

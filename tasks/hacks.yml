@@ -3,23 +3,35 @@
 # the installed foremanctl release:
 #   - DNS foremanctl#532
 #   - HTTP Boot foremanctl#518
-#   - Kea DHCP foremanctl#531 (only when the proxy image ships dhcp_kea)
+#   - TFTP foremanctl#975 (merged in 3.4)
+# Each hack runs only when `foremanctl features` does not already list its feature;
+# prepare.yml records that and hacks.yml gates the includes.
+#   - Kea DHCP foremanctl#531, additionally only when the proxy image ships
+#     dhcp_kea
 # Run it with tasks_from: hacks.yml; it is not part of main.yml or install.yml.
 - name: 'Prepare the hack staging'
   ansible.builtin.include_tasks: 'hacks/prepare.yml'
 
 - name: 'Apply the DNS hack'
   ansible.builtin.include_tasks: 'hacks/hack_dns.yml'
+  when: foreman_hack_needs_dns | bool
 
 - name: 'Apply the HTTP Boot hack'
   ansible.builtin.include_tasks: 'hacks/hack_httpboot.yml'
+  when: foreman_hack_needs_httpboot | bool
+
+- name: 'Apply the TFTP hack'
+  ansible.builtin.include_tasks: 'hacks/hack_tftp.yml'
+  when: foreman_hack_needs_tftp | bool
 
 - name: 'Check the Kea provider support'
   ansible.builtin.include_tasks: 'hacks/check_dhcp_provider.yml'
 
 - name: 'Apply the Kea DHCP hack'
   ansible.builtin.include_tasks: 'hacks/hack_dhcp.yml'
-  when: foreman_hack_dhcp_supported | bool
+  when:
+    - foreman_hack_needs_dhcp | bool
+    - foreman_hack_dhcp_supported | bool
 
 - name: 'Verify the hacks'
   ansible.builtin.include_tasks: 'hacks/verify.yml'
