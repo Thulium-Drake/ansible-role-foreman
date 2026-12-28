@@ -28,6 +28,12 @@ foreman_admin_password: 'secret'
 foreman_repo_base_url: 'https://yum.theforeman.org'
 foreman_release_version: '5.0'  # Foreman/Katello release series
 
+# registry.redhat.io service account used to pull the Satellite images during the
+# install (https://access.redhat.com/RegistryAuthentication). Only evaluated by
+# the Satellite install flow.
+foreman_redhat_registry_user: "{{ undef(hint='You must specify a registry.redhat.io user') }}"
+foreman_redhat_registry_password: "{{ undef(hint='You must specify a registry.redhat.io password') }}"  # <<<< ENCRYPTME
+
 # Custom WebUI certificate
 # NOTE: Katello still uses it's own internal CA certificate for mTLS certificates for clients
 # this only changes the TLS cert used for the Foreman WebUI
@@ -70,15 +76,18 @@ foreman_run_content_sync: true       # Disable to skip content sync task during 
 foreman_publish_pause: 5             # Amount of minutes to wait when publishing new CV versions before
                                      # promoting COVs
 
-# Create a host collection for all lifecycle environments
-# The example below will result in the following collections
-# if used with the default lifecycle path:
+# OS names that drive the host collections and activation keys: one collection
+# per OS and lifecycle environment. The example below with the default lifecycle
+# path results in:
 #
 # - centos7-development
 # - centos7-qa
 # - centos7-production
-foreman_host_collections_lifecycle:
+foreman_host_collections_os:
   - 'centos7'
+
+# Additional host collections that follow no lifecycle, by name
+foreman_host_collections_custom: []
 
 ###
 # Content
@@ -108,20 +117,6 @@ foreman_redhat_repositories: []
 #    repositories:                # Optional, which release and architecture you want to download
 #      - releasever: "7Server"    # When not defined, it will download all repos found under the label
 #        basearch: "x86_64"       #
-
-foreman_redhat_products: []
-# Below is an example of the base repos for RHEL8
-# Note that for the kickstart repos the download policy is overridden
-#  - label: 'rhel-8-for-x86_64-baseos-kickstart'
-#    repositories:
-#      - releasever: '8.8'
-#    download_policy: 'on_demand'
-#  - label: 'rhel-8-for-x86_64-appstream-kickstart'
-#    repositories:
-#      - releasever: '8.8'
-#    download_policy: 'immediate'
-#  - label: 'rhel-8-for-x86_64-baseos-rpms'
-#  - label: 'rhel-8-for-x86_64-appstream-rpms'
 
 foreman_products: []
 # Below is an example of an Product and it's Repositories
@@ -182,6 +177,11 @@ foreman_products: []
 #    rolling: true
 #    repositories:
 #      - name: 'Thing'
+
+# Content views over repositories of mixed products, next to the per-product
+# content views the role derives from foreman_products. Each entry: name plus
+# repositories as [{product: ..., repo: ...}].
+foreman_content_views: []
 
 foreman_composite_content_views: []
 # Below is an example of an Composite Content View
@@ -284,9 +284,9 @@ foreman_deploy_networks:
     smart_proxy: 'foreman-proxy.prod.example.com'
 ##
 
-# The root password set on all machines deployed by Foreman
-# If not set, will default to 'changemeNOW!'
-foreman_deploy_root_pass: 'SuperSecretPassword'
+# Root password for deployed machines; the per-OS
+# foreman_operating_systems[].root_pass overrides it
+foreman_deploy_root_pass: 'SuperSecretPassword'  # <<<< ENCRYPTME
 
 # Custom Partition Tables that can be assigned to an OS
 # Note that all host groups descending from the OS will use
@@ -333,8 +333,9 @@ foreman_operating_systems:
 ###
 foreman_deploy_dhcp_provider: 'local'
 
-# Install and configure the local Kea on foreman_deploy_dhcp_host and point the
-# Smart Proxy at it. Only used with foreman_deploy_dhcp_provider: local.
+# Run the DHCP slice: with `local` this provisions Kea on foreman_deploy_dhcp_host
+# and wires the Smart Proxy against it, with `external` it only wires the proxy.
+# A provider of `none` skips the slice regardless of this switch.
 foreman_deploy_dhcp: "{{ foreman_configure_deployment }}"
 foreman_deploy_dhcp_host: "{{ ansible_facts['fqdn'] }}"  # runs here, may be a separate system
 # Address and port the local control socket binds to, and what the proxy URL below

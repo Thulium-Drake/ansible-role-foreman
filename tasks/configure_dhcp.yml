@@ -286,6 +286,7 @@
   delay: 2
   until: kea_api_check is succeeded
   changed_when: false
+  no_log: "{{ not foreman_debug }}"
 
 - name: 'Confirm the Kea API response'
   ansible.builtin.assert:

@@ -104,7 +104,9 @@
   when: foreman_hack_present | length > 0
 
 # A drop-in from an earlier run would duplicate the mount the deployment makes
-# itself once it provides the tftp feature.
+# itself once it provides the tftp feature. configure_tftp.yml removes it in the
+# normal flow as well, for hosts that upgrade and deploy without rerunning the
+# hacks; this copy stays because the hack flow should leave a clean tree behind.
 - name: 'Remove the TFTP hack mount when the deployment mounts the root itself'
   ansible.builtin.file:
     path: '/etc/containers/systemd/foreman-proxy.container.d/tftp-volume.conf'

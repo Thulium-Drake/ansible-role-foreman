@@ -16,6 +16,40 @@
       {{ (foremanctl_features['stdout_lines'] | default([]))
          | select('search', '^tftp\s') | list | length > 0 }}
 
+# The TFTP hack (hacks/hack_tftp.yml) mounts the root through a quadlet drop-in
+# on foremanctl < 3.4; from 3.4 on the deployment mounts it itself and a leftover
+# drop-in fails the deploy ("duplicate mount destination"). hacks/prepare.yml
+# removes it too, but the collision bites a plain deploy, so the normal flow
+# cleans it up as well. Hack-provided and build-provided tftp are told apart by
+# the augment marker: only a marker-less listing is native (grep rc 1); a missing
+# features.yaml (rc 2) is left alone rather than guessed at.
+- name: 'Check whether the tftp feature is hack-provided'
+  ansible.builtin.command:
+    argv:
+      - 'grep'
+      - '-q'
+      - '# BEGIN foremanctl-augment tftp'
+      - "{{ foreman_augment_data_dir | default('/usr/share/foremanctl/src') }}/features.yaml"
+  register: 'tftp_augment_marker'
+  changed_when: false
+  failed_when: false
+  when: foreman_deploy_tftp_supported | bool
+
+- name: 'Remove the TFTP hack mount when the deployment provides the feature'
+  ansible.builtin.file:
+    path: '/etc/containers/systemd/foreman-proxy.container.d/tftp-volume.conf'
+    state: 'absent'
+  register: 'tftp_volume_removed'
+  when:
+    - foreman_deploy_tftp_supported | bool
+    - tftp_augment_marker['rc'] | default(0) == 1
+
+- name: 'Reload systemd after removing the stale mount'  # noqa no-handler
+  ansible.builtin.systemd_service:
+    name: 'foreman-proxy'
+    daemon_reload: true
+  when: tftp_volume_removed['changed'] | default(false)
+
 - name: 'Report a deployment without TFTP support'
   ansible.builtin.debug:
     msg: >-

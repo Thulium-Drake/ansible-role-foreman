@@ -98,7 +98,7 @@ Rules that are not obvious from the table:
 * `install_prep_satellite.yml` — `satellite-cli` and `satellitectl`, the `registry.redhat.io` login, and `--flavor satellite`
 * `install_container.yml` — shared: the initial admin, organization and location options, the TLS options, the `/etc/hosts` fixups and the deploy run
 
-`tasks/firewall.yml` holds every firewalld change and is included by both flows: the install opens the base ports (the `RH-Satellite-6` profile, or `http`/`https` plus 8000/8443/9090), and a configuration run additionally opens the DHCP and TFTP ports when those features are enabled and available.
+`tasks/firewall.yml` holds every firewalld change and is included by both flows: the install opens the base ports (the `RH-Satellite-6` profile, or `http`/`https` plus 8000/8443/9090), and a configuration run additionally opens the TFTP port when that slice is enabled, and the DHCP and Kea control-socket ports when `foreman_deploy_dhcp_provider` is `local` and `foreman_instance_deploy_interfaces` is set.
 
 Separate Smart Proxies and Capsules are out of scope: the install tasks cover the server only, and the proxy-related configuration applies to that server's own Smart Proxy record.
 
@@ -153,7 +153,7 @@ HyperV was not tested in this configuration. Host Discovery, iPXE and/or Secure 
 
 The role maintains the daemon on `foreman_deploy_tftp_host`: the `tftp-server` package and its socket, the TFTP root, an `ExecStart` override when the root is not `/var/lib/tftpboot`, the `tftp` firewalld service, the `servername` that DHCP and TFTP advertise, and both loaders published into the root: grub under `grub2/` for UEFI, `pxelinux.0` plus the modules its menu needs for BIOS.
 
-The proxy side is the `tftp` deployment feature (foremanctl#975, foremanctl >= 3.4). It owns the root: it chowns it to the container user, labels it `public_content_rw_t`, keeps that ownership across tmpfiles runs, mounts it into the proxy and renders `settings.d/tftp.yml`. The role probes the feature first and changes nothing when it is missing, because the proxy could not write into the root anyway.
+The proxy side is the `tftp` deployment feature (foremanctl#975, foremanctl >= 3.4). It owns the root: it chowns it to the container user, labels it `public_content_rw_t`, keeps that ownership across tmpfiles runs, mounts it into the proxy and renders `settings.d/tftp.yml`. The role probes the feature first and changes nothing when it is missing, because the proxy could not write into the root anyway. When the feature is provided by the build itself (not by the TFTP hack), the role also removes the hack's leftover `tftp-volume.conf` drop-in, which would otherwise fail the next deploy with a duplicate mount.
 
 The daemon stays read-only — the proxy writes the files and `in.tftpd` only serves them — which is why `tftp-server`'s default `--permissive --read-only` unit is left alone.
 
@@ -226,11 +226,11 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 
 ## Unsupported hacks (but upcoming upstream features)
 
-`tasks/hacks.yml` is not part of the normal task flow. It applies the deployment features that are not in the installed release yet, by patching the installed foremanctl tree in place, and then verifies what landed — that `foremanctl features` lists the new features, and whether the proxy image ships the required gems:
+`tasks/hacks.yml` is not part of the normal task flow. It applies the deployment features that are not in the installed release yet, by patching the installed foremanctl tree in place, and then verifies what landed — that `foremanctl features` lists the new features, and whether the proxy image ships the required provider. Each hack is skipped when the installed build already provides its feature:
 
   * DNS (foremanctl#532)
   * HTTP Boot (foremanctl#518)
-  * TFTP (foremanctl#975), only on foremanctl < 3.4
+  * TFTP (foremanctl#975), only on foremanctl < 3.4; once the build provides the feature, the hack reduces to removing its leftover volume drop-in — which the normal TFTP flow does too, for hosts that upgrade without rerunning the hacks
   * Kea DHCP (foremanctl#531), also depends on `dhcp_kea` in the `foreman-proxy` image, this is present in 5.2 and up
 
 ```yaml
@@ -286,6 +286,8 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 |---|---|---|
 | `foreman_repo_base_url` | `https://yum.theforeman.org` | Upstream repository base, used for `foreman` only |
 | `foreman_release_version` | `5.0` | Foreman/Katello release series to install |
+| `foreman_redhat_registry_user` | undefined | registry.redhat.io service account for the Satellite image pull; required for `foreman_server_type: satellite` |
+| `foreman_redhat_registry_password` | undefined | Password/token of that account |
 | `foreman_custom_webui_cert` | `''` | Custom WebUI certificate; empty leaves the deployment default |
 | `foreman_custom_webui_key` | `''` | Key for that certificate |
 | `foreman_custom_webui_ca_bundle` | `''` | CA bundle for that certificate |
@@ -305,7 +307,8 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 | `foreman_sync_timeout` | `300` | Connection timeout for syncs, in seconds |
 | `foreman_run_content_sync` | `true` | Sync during a normal run; disable for configuration runs, since `download_concurrency` breaks idempotency |
 | `foreman_publish_pause` | `5` | Minutes to wait after publishing a content view before promoting composites |
-| `foreman_host_collections_lifecycle` | see `defaults/main.yml` | Host collections to create, one per lifecycle environment |
+| `foreman_host_collections_os` | `['centos7']` | OS names that drive the host collections and activation keys: one collection per OS and lifecycle environment |
+| `foreman_host_collections_custom` | `[]` | Additional host collections that follow no lifecycle, by name |
 
 ### HTTP proxy
 
@@ -324,8 +327,8 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 | `foreman_rh_subscription_manifest_refresh` | `false` | Re-upload the manifest automatically; it sometimes fails and is only needed when the manifest changed |
 | `foreman_redhat_cdn_url` | `https://cdn.redhat.com` | Upstream source for Red Hat repositories |
 | `foreman_redhat_repositories` | `[]` | Repositories to sync, with optional `releasever`/`basearch` filters |
-| `foreman_redhat_products` | `[]` | Red Hat products to enable, with optional `download_policy` |
 | `foreman_products` | `[]` | Products and their repositories; supports `proxy`, `gpg_key`, `no_gpg_key`, `no_sync`, `rolling`, `download_policy` and the repository TLS fields |
+| `foreman_content_views` | `[]` | Content views over repositories of mixed products, next to the per-product views: `name` plus `repositories` as `[{product, repo}]` |
 | `foreman_composite_content_views` | `[]` | Composite content views and their components; the name must contain the OS name and major version to be used for deployment |
 | `foreman_activation_keys` | `[]` | Activation keys per lifecycle, with content view, release version, overrides and host collections |
 
@@ -347,7 +350,7 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 | Variable | Default | Description |
 |---|---|---|
 | `foreman_deploy_dhcp_provider` | `local` | `local` installs and renders Kea here and wires the proxy's `dhcp` feature against it; `external` provisions nothing and wires the proxy against an existing Kea API; `none` integrates no DHCP at all and turns the subnets static (`ipam: None`, `boot_mode: Static`, no DHCP proxy) |
-| `foreman_deploy_dhcp` | `foreman_configure_deployment` | Maintain the local Kea and wire the proxy; only used with `foreman_deploy_dhcp_provider: local` |
+| `foreman_deploy_dhcp` | `foreman_configure_deployment` | Run the DHCP slice: provisions Kea and wires the proxy with `local`, wires the proxy only with `external`; a provider of `none` skips the slice regardless |
 | `foreman_deploy_dhcp_host` | this host | System the Kea server is installed on |
 | `foreman_deploy_dhcp_api_address` | `foreman_instance_deploy_address` | Address the local control socket binds to; unused with `external` |
 | `foreman_deploy_dhcp_api_port` | `18000` | Control socket port; 8000 stays with the proxy's HTTP listener |

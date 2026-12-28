@@ -20,6 +20,7 @@
     password: "{{ foreman_redhat_registry_password }}"
     registry: 'registry.redhat.io'
     authfile: '/etc/foreman/registry-auth.json'
+  no_log: "{{ not foreman_debug }}"
 
 - name: 'Set deployment options'
   ansible.builtin.set_fact:

@@ -31,7 +31,7 @@
     {%-     for os in foreman_operating_systems -%}
     {%-       if key.name.split('-')[0] == os['name'] + os['major_version'] | string -%}
     {%-         set line = {'name': key['name'], 'arch': os['arch'], 'network': network['name'],
-                            'root_pass': os['root_pass'] | default('changemeNOW!'),
+                            'root_pass': os['root_pass'] | default(foreman_deploy_root_pass),
                             'locations': network['locations'] | default(foreman_locations),
                             'dns_zone': network['dns_zone'], 'smart_proxy': network['smart_proxy'],
                             'ptable': os['partitions'] | default(['Kickstart default']),
