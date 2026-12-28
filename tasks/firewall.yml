@@ -44,6 +44,7 @@
 - name: 'Open the firewall for Kea DHCP'
   when:
     - foreman_deploy_dhcp | bool
+    - foreman_deploy_dhcp_provider == 'local'
     - foreman_instance_deploy_interfaces | length > 0
   block:
     - name: 'Allow DHCP through the firewall'

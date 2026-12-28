@@ -101,7 +101,7 @@
       The running Smart Proxy container has no modules/dhcp_kea, so the dhcp
       feature is not applied: the proxy would disable it again
       ("following providers are not available ['dhcp_kea']"). Use a proxy image
-      built from smart-proxy >= 5.1, or the nightly image, before retrying.
+      built from smart-proxy >= 5.2, or the nightly image, before retrying.
   when:
     - foreman_augment_proxy_container['rc'] == 0
     - (foreman_augment_provider_container['rc'] | default(1)) != 0
@@ -112,7 +112,7 @@
       {{ foreman_augment_proxy_image_ref }} has no modules/dhcp_kea, so the dhcp
       feature is not applied: the proxy would disable it again
       ("following providers are not available ['dhcp_kea']"). Use a proxy image
-      built from smart-proxy >= 5.1, or the nightly image, before retrying.
+      built from smart-proxy >= 5.2, or the nightly image, before retrying.
   when:
     - foreman_augment_proxy_container['rc'] != 0
     - (foreman_augment_proxy_image_ref | default('')) | length > 0
@@ -125,7 +125,7 @@
       Neither a running foreman-proxy container nor the image
       {{ foreman_augment_proxy_image_ref | default('(unknown)') }} is present
       locally, so the dhcp_kea provider could not be verified. Make sure the
-      image you deploy ships smart-proxy >= 5.1.
+      image you deploy ships smart-proxy >= 5.2.
   when:
     - foreman_augment_proxy_container['rc'] != 0
     - ((foreman_augment_proxy_image_ref | default('')) | length == 0) or

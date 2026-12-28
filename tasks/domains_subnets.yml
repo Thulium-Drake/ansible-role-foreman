@@ -2,11 +2,13 @@
 # The proxy associations are feature gated: Foreman rejects a domain or subnet that
 # points at a Smart Proxy without the matching feature, which is the normal case on
 # a containerized deployment that does not provide DHCP, DNS, TFTP or HTTP Boot.
-# Without DHCP the subnet keeps Foreman's own addressing: IPAM falls back to
-# Internal DB, so Foreman assigns addresses from range_start/range_end at host
-# creation while the Smart Proxy stays out of it. Kea still hands out leases for
-# PXE, which is why its pool has to be disjoint from that range
-# (dhcp_range_start/dhcp_range_end).
+#
+# Addressing follows the DHCP provider. With 'local' or 'external' and no usable
+# proxy DHCP the subnet keeps Foreman's own addressing: IPAM falls back to Internal
+# DB, so Foreman assigns from range_start/range_end at host creation, the same range
+# Kea leases from. With 'none' nothing here allocates: IPAM is None, the address is
+# the host's own business, and Foreman gets no DHCP proxy to write reservations
+# through.
 - name: 'Retrieve the Smart Proxies'
   theforeman.foreman.resource_info:
     username: "{{ foreman_admin_user }}"
@@ -71,22 +73,18 @@
     dns_primary: "{{ network['dns_primary'] | default(omit) }}"
     dns_secondary: "{{ network['dns_secondary'] | default(omit) }}"
     cidr: "{{ network['address'] | ansible.utils.ipaddr('prefix') }}"
-    ipam: >-
-      {{ network['ipam'] | default('Internal DB' if 'DHCP' not in foreman_smartproxy_features
-                                   else omit) }}
+    ipam: "{{ network_ipam }}"
     mtu: "{{ network['mtu'] | default(omit) }}"
     vlanid: "{{ network['vlanid'] | default(omit) }}"
-    from_ip: "{{ network['range_start'] | default(omit) }}"
-    to_ip: "{{ network['range_end'] | default(omit) }}"
-    boot_mode: >-
-      {{ network['boot_mode'] |
-         default('Static' if 'DHCP' not in foreman_smartproxy_features else 'DHCP') }}
+    from_ip: "{{ network['range_start'] | default(omit) if network_ipam != 'None' else omit }}"
+    to_ip: "{{ network['range_end'] | default(omit) if network_ipam != 'None' else omit }}"
+    boot_mode: "{{ network_boot_mode }}"
     dns_proxy: >-
       {{ network['dns_proxy'] | default(network['smart_proxy'])
          if 'DNS' in foreman_smartproxy_features else omit }}
     dhcp_proxy: >-
       {{ network['dhcp_proxy'] | default(network['smart_proxy'])
-         if 'DHCP' in foreman_smartproxy_features else omit }}
+         if 'DHCP' in foreman_smartproxy_features and network_ipam != 'None' else omit }}
     tftp_proxy: >-
       {{ network['tftp_proxy'] | default(network['smart_proxy'])
          if 'TFTP' in foreman_smartproxy_features else omit }}
@@ -101,3 +99,15 @@
   loop_control:
     loop_var: 'network'
     label: "{{ network['name'] }}"
+  # Foreman offers a DHCP proxy only for subnets whose IPAM mode supports DHCP, so
+  # ipam None has to stay without one. Passing 'DHCP' explicitly when the proxy does
+  # provide it is what the empty case would have defaulted to anyway.
+  vars:
+    network_ipam: >-
+      {{ network['ipam'] | default('None' if foreman_deploy_dhcp_provider == 'none'
+                                   else ('Internal DB' if 'DHCP' not in foreman_smartproxy_features
+                                         else 'DHCP')) }}
+    network_boot_mode: >-
+      {{ network['boot_mode'] |
+         default('Static' if foreman_deploy_dhcp_provider == 'none'
+                 or 'DHCP' not in foreman_smartproxy_features else 'DHCP') }}

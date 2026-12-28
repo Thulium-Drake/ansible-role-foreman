@@ -23,6 +23,14 @@ foreman_supported_smartproxy_download_policies:
   - 'on_demand'
   - 'background'
 
+# Where DHCP is served: here, by a Kea that already runs elsewhere, or not at all.
+# 'none' provisions nothing, enables no dhcp feature on the proxy and turns the
+# subnets static; 'external' only wires the proxy to an existing Kea API.
+foreman_supported_dhcp_providers:
+  - 'local'
+  - 'external'
+  - 'none'
+
 foreman_supported_http_proxy_policies:
   - 'none'
   - 'global_default_http_proxy'

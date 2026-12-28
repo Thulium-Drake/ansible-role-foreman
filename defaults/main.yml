@@ -321,14 +321,24 @@ foreman_operating_systems:
     # path: 'http://foreman.example.com/pulp/repos/Example-Org/Library/custom/CentOS7/CentOS7-Base/'
 
 ###
-# DHCP: Kea only. The role installs and maintains a Kea DHCPv4 server (subnets,
-# pools and options are rendered from foreman_deploy_networks) and gives the
-# Smart Proxy the dhcp_kea provider, which keeps the host reservations in Kea.
-# ISC DHCP is end-of-life and not supported by this role.
+# DHCP: Kea is the only DHCP server this role supports. Where it runs is the
+# provider:
+#   local     installed and rendered here from foreman_deploy_networks, the Smart
+#             Proxy manages the host reservations through its API
+#   external  already running elsewhere with its management API reachable; nothing
+#             is installed here, the proxy gets its URL and credentials
+#   none      no integration on this side: no dhcp feature, no reservations, and the
+#             subnets are static, so every host needs its own address and the DHCP
+#             server needs the reservation plus the boot settings before it boots
 ###
-# Manage DHCP on foreman_deploy_dhcp_host and point the Smart Proxy at it
+foreman_deploy_dhcp_provider: 'local'
+
+# Install and configure the local Kea on foreman_deploy_dhcp_host and point the
+# Smart Proxy at it. Only used with foreman_deploy_dhcp_provider: local.
 foreman_deploy_dhcp: "{{ foreman_configure_deployment }}"
 foreman_deploy_dhcp_host: "{{ ansible_facts['fqdn'] }}"  # runs here, may be a separate system
+# Address and port the local control socket binds to, and what the proxy URL below
+# defaults to. With an external Kea these are unused.
 foreman_deploy_dhcp_api_address: "{{ foreman_instance_deploy_address }}"
 foreman_deploy_dhcp_api_port: 18000
 foreman_deploy_dhcp_api_user: 'kea'
@@ -363,8 +373,13 @@ foreman_deploy_postgresql_secret_host: "{{ inventory_hostname }}"
 
 # Smart Proxy side: enable the `dhcp` feature of the containerized deployment and
 # hand it the Kea connection details. foremanctl renders the proxy's dhcp.yml and
-# dhcp_kea.yml from these values (foremanctl#531, smart-proxy >= 5.1).
-foreman_deploy_dhcp_proxy_url: "http://{{ foreman_deploy_dhcp_api_address }}:{{ foreman_deploy_dhcp_api_port }}/"
+# dhcp_kea.yml from these values (foremanctl#531, smart-proxy >= 5.2). With an
+# external Kea, point the URL at that server (it needs the management API, normally
+# http://kea.example.com:8000/ via the Control Agent or :18000/ from Kea >= 2.7.2)
+# and set verify_ssl accordingly; with 'none' none of this is used.
+foreman_deploy_dhcp_proxy_url: >-
+  {{ ('http://' ~ foreman_deploy_dhcp_api_address ~ ':' ~ foreman_deploy_dhcp_api_port ~ '/')
+     if foreman_deploy_dhcp_provider == 'local' else '' }}
 foreman_deploy_dhcp_verify_ssl: false
 foreman_deploy_dhcp_http_timeout: 5
 

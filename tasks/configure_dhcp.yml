@@ -1,10 +1,13 @@
 ---
-# Kea DHCP is installed and maintained by this role regardless of whether the
-# deployment can integrate it: the subnets, pools, boot options and leases are
-# rendered from foreman_deploy_networks. When the deployment provides the `dhcp`
-# feature (foremanctl#531) and the proxy image ships the dhcp_kea provider, the
-# Smart Proxy additionally manages the host reservations through Kea's HTTP API;
-# otherwise the role warns and the reservations/boot options stay with Kea.
+# Kea is the only DHCP server this role supports. Where it runs is the provider:
+#   local     Kea is installed and rendered here from foreman_deploy_networks and
+#             the Smart Proxy manages the host reservations through its API
+#   external  a Kea that already runs elsewhere and exposes the management API;
+#             nothing is installed here, the proxy is pointed at its URL
+#   none      no integration on this side: no dhcp feature, no reservations, and
+#             the subnets are static (see domains_subnets.yml)
+# The feature and provider probes below warn instead of failing: with `local` the
+# subnets and boot options work without them, only the reservations do not.
 - name: 'Check whether the deployment provides the dhcp feature'
   ansible.builtin.command: "{{ foreman_deploy_cli }} features"
   register: 'foremanctl_features'
@@ -55,9 +58,9 @@
     msg: >-
       The running Smart Proxy container has no modules/dhcp_kea, so the dhcp
       feature is not enabled: the proxy would disable it again ("following
-      providers are not available ['dhcp_kea']"). Kea is configured and running,
+      providers are not available ['dhcp_kea']"). Kea keeps handing out addresses,
       Foreman just cannot manage the reservations. Use a proxy image with
-      smart-proxy >= 5.1 to change that.
+      smart-proxy >= 5.2 to change that.
   when:
     - foreman_deploy_dhcp_supported | bool
     - not foreman_deploy_dhcp_provider_available | bool
@@ -67,40 +70,32 @@
     msg: >-
       The installed deployment CLI has no `dhcp` feature, so the Smart Proxy
       cannot manage Kea reservations: that needs foremanctl#531 and a proxy image
-      with smart-proxy 5.1 (the dhcp_kea provider). Kea itself is installed and
-      configured, and the subnets get their boot options, so clients can still
-      boot; they just get no per-host reservations from Foreman.
+      with smart-proxy 5.2 (the dhcp_kea provider). Kea keeps serving addresses and
+      the subnets get their boot options, so clients can still boot; they just get
+      no per-host reservations from Foreman.
   when: not foreman_deploy_dhcp_supported | bool
 
-# Without the provider the subnet keeps IPAM Internal DB, so Foreman assigns from
-# range_start/range_end while Kea leases addresses on its own. Those two ranges
-# have to be disjoint or a dynamic lease can take an address Foreman gave a host.
-- name: 'Warn about a Kea pool that overlaps the addresses Foreman assigns'
-  ansible.builtin.debug:
-    msg: >-
-      {{ network['name'] }}: Foreman hands out {{ network['range_start'] }}-{{ network['range_end'] }}
-      through Internal DB IPAM and Kea leases from the same range, because the
-      Smart Proxy cannot manage reservations. Set dhcp_range_start and
-      dhcp_range_end on this network to a disjoint range (for example the upper
-      half) so a dynamic lease cannot collide with an address Foreman already
-      assigned.
-  loop: "{{ foreman_deploy_networks }}"
-  loop_control:
-    loop_var: 'network'
-    label: "{{ network['name'] }}"
-  when:
-    - not (foreman_deploy_dhcp_supported | bool and foreman_deploy_dhcp_provider_available | bool)
-    - network['dhcp_range_start'] is not defined
-    - network['range_start'] is defined
+- name: 'Check the DHCP input'
+  ansible.builtin.assert:
+    that:
+      - foreman_deploy_dhcp_api_user | length > 0
+      - foreman_deploy_dhcp_api_password | length > 0
+      - foreman_deploy_dhcp_provider != 'external' or foreman_deploy_dhcp_proxy_url | length > 0
+    fail_msg: >-
+      With foreman_deploy_dhcp_provider: external the proxy needs the management
+      API of the running Kea: set foreman_deploy_dhcp_proxy_url to it, and put its
+      credentials in foreman_deploy_dhcp_api_user and _password.
+    quiet: true
 
-- name: 'Configure Kea and the DHCP feature'
+# The local Kea, its database, its sockets and its unit. With an external Kea this
+# host runs nothing and only the proxy wiring at the end of this file applies.
+- name: 'Install and configure the local Kea'
+  when: foreman_deploy_dhcp_provider == 'local'
   block:
-    - name: 'Check Kea DHCP input'
+    - name: 'Check the local Kea input'
       ansible.builtin.assert:
         that:
           - foreman_deploy_dhcp_database_type in ['memfile', 'postgresql']
-          - foreman_deploy_dhcp_api_user | length > 0
-          - foreman_deploy_dhcp_api_password | length > 0
           - foreman_deploy_networks | length > 0
 
     - name: 'Install Kea packages'
@@ -269,60 +264,63 @@
         state: "{{ 'restarted' if (kea_config['changed'] or (kea_dropin | default({}))['changed'] | default(false)) else 'started' }}"
       delegate_to: "{{ foreman_deploy_dhcp_host }}"
 
-    - name: 'Verify the Kea API'
-      ansible.builtin.uri:
-        url: "http://{{ foreman_deploy_dhcp_api_address }}:{{ foreman_deploy_dhcp_api_port }}/"
-        method: 'POST'
-        body_format: 'json'
-        body:
-          command: 'version-get'
-          service:
-            - 'dhcp4'
-        url_username: "{{ foreman_deploy_dhcp_api_user }}"
-        url_password: "{{ foreman_deploy_dhcp_api_password }}"
-        force_basic_auth: true
-        status_code: 200
-        return_content: true
-      register: 'kea_api_check'
-      retries: 15
-      delay: 2
-      until: kea_api_check is succeeded
-      changed_when: false
+# The same call the proxy makes, for every provider that integrates: with a local
+# Kea it proves the server came up, with an external one that the URL, the
+# credentials and the reachability are right.
+- name: 'Verify the Kea API'
+  ansible.builtin.uri:
+    url: "{{ foreman_deploy_dhcp_proxy_url }}"
+    method: 'POST'
+    body_format: 'json'
+    body:
+      command: 'version-get'
+      service:
+        - 'dhcp4'
+    url_username: "{{ foreman_deploy_dhcp_api_user }}"
+    url_password: "{{ foreman_deploy_dhcp_api_password }}"
+    force_basic_auth: true
+    status_code: 200
+    return_content: true
+  register: 'kea_api_check'
+  retries: 15
+  delay: 2
+  until: kea_api_check is succeeded
+  changed_when: false
 
-    - name: 'Confirm the Kea API response'
-      ansible.builtin.assert:
-        that:
-          - kea_api_check['json'][0]['result'] == 0
-        fail_msg: 'The Kea API returned an error, check the kea-dhcp4 log'
-        quiet: true
+- name: 'Confirm the Kea API response'
+  ansible.builtin.assert:
+    that:
+      - kea_api_check['json'][0]['result'] == 0
+    fail_msg: 'The Kea API returned an error, check the kea-dhcp4 log'
+    quiet: true
 
-    # The deployment renders the proxy's settings.d/dhcp.yml (module enabled,
-    # provider dhcp_kea) and settings.d/dhcp_kea.yml (API URL and credentials)
-    # from these parameters and restarts the proxy. The provider needs Kea >= 3.0
-    # with a hosts database; no global reservations, first pool per subnet only.
-    - name: 'Compose the DHCP feature deploy arguments'
-      ansible.builtin.set_fact:
-        foreman_deploy_dhcp_argv: >-
-          {{ [foreman_deploy_cli, 'deploy',
-              '--add-feature', 'dhcp',
-              '--foreman-proxy-dhcp-kea-url', foreman_deploy_dhcp_proxy_url,
-              '--foreman-proxy-dhcp-kea-username', foreman_deploy_dhcp_api_user,
-              '--foreman-proxy-dhcp-kea-password', foreman_deploy_dhcp_api_password,
-              '--foreman-proxy-dhcp-kea-verify-ssl', foreman_deploy_dhcp_verify_ssl | lower,
-              '--foreman-proxy-dhcp-kea-http-timeout', foreman_deploy_dhcp_http_timeout | string]
-             + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
-      no_log: "{{ not foreman_debug }}"
+# The deployment renders the proxy's settings.d/dhcp.yml (module enabled,
+# provider dhcp_kea) and settings.d/dhcp_kea.yml (API URL and credentials)
+# from these parameters and restarts the proxy. The provider needs Kea >= 3.0
+# with a hosts database; no global reservations, first pool per subnet only.
+- name: 'Compose the DHCP feature deploy arguments'
+  ansible.builtin.set_fact:
+    foreman_deploy_dhcp_argv: >-
+      {{ [foreman_deploy_cli, 'deploy',
+          '--add-feature', 'dhcp',
+          '--foreman-proxy-dhcp-kea-url', foreman_deploy_dhcp_proxy_url,
+          '--foreman-proxy-dhcp-kea-username', foreman_deploy_dhcp_api_user,
+          '--foreman-proxy-dhcp-kea-password', foreman_deploy_dhcp_api_password,
+          '--foreman-proxy-dhcp-kea-verify-ssl', foreman_deploy_dhcp_verify_ssl | lower,
+          '--foreman-proxy-dhcp-kea-http-timeout', foreman_deploy_dhcp_http_timeout | string]
+         + (['--flavor', 'satellite'] if foreman_server_type == 'satellite' else []) }}
+  no_log: "{{ not foreman_debug }}"
 
-    - name: 'Enable the DHCP feature with the Kea provider'
-      ansible.builtin.command:
-        argv: "{{ foreman_deploy_dhcp_argv }}"
-      register: 'dhcp_feature_deploy'
-      changed_when: >-
-        dhcp_feature_deploy['stdout_lines']
-        | select('search', 'ok=')
-        | select('search', 'changed=[1-9][0-9]*')
-        | length > 0
-      when:
-        - foreman_deploy_dhcp_supported | bool
-        - foreman_deploy_dhcp_provider_available | bool
-      no_log: "{{ not foreman_debug }}"
+- name: 'Enable the DHCP feature with the Kea provider'
+  ansible.builtin.command:
+    argv: "{{ foreman_deploy_dhcp_argv }}"
+  register: 'dhcp_feature_deploy'
+  changed_when: >-
+    dhcp_feature_deploy['stdout_lines']
+    | select('search', 'ok=')
+    | select('search', 'changed=[1-9][0-9]*')
+    | length > 0
+  when:
+    - foreman_deploy_dhcp_supported | bool
+    - foreman_deploy_dhcp_provider_available | bool
+  no_log: "{{ not foreman_debug }}"

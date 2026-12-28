@@ -7,7 +7,8 @@
 # Each hack runs only when `foremanctl features` does not already list its feature;
 # prepare.yml records that and hacks.yml gates the includes.
 #   - Kea DHCP foremanctl#531, additionally only when the proxy image ships
-#     dhcp_kea
+#     dhcp_kea and DHCP is integrated at all (foreman_deploy_dhcp_provider is not
+#     none)
 # Run it with tasks_from: hacks.yml; it is not part of main.yml or install.yml.
 - name: 'Prepare the hack staging'
   ansible.builtin.include_tasks: 'hacks/prepare.yml'
@@ -26,12 +27,16 @@
 
 - name: 'Check the Kea provider support'
   ansible.builtin.include_tasks: 'hacks/check_dhcp_provider.yml'
+  when: foreman_deploy_dhcp_provider != 'none'
 
+# The fact is undefined when the check above is skipped, which is correct without
+# DHCP integration: no dhcp feature is wanted there either.
 - name: 'Apply the Kea DHCP hack'
   ansible.builtin.include_tasks: 'hacks/hack_dhcp.yml'
   when:
+    - foreman_deploy_dhcp_provider != 'none'
     - foreman_hack_needs_dhcp | bool
-    - foreman_hack_dhcp_supported | bool
+    - foreman_hack_dhcp_supported | default(false) | bool
 
 - name: 'Verify the hacks'
   ansible.builtin.include_tasks: 'hacks/verify.yml'

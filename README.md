@@ -80,7 +80,7 @@ Every task carries a tag, so a configuration run can be limited to one slice:
 | `cvs` | content views and composites only (products must exist) |
 | `activation_keys` | activation keys and host collections only (content views must exist) |
 | `deployment` | everything needed to deploy hosts: Kea, TFTP, PXE, HTTP Boot, DNS, domains and subnets, media and operating systems, host groups |
-| `dhcp`, `tftp` | the Kea or TFTP server and its firewall ports |
+| `dhcp`, `tftp` | the Kea (when `foreman_deploy_dhcp_provider` = `local`) or TFTP server and its firewall ports |
 | `pxe`, `httpboot`, `dns`, `subnets`, `os`, `hostgroups` | the individual deployment pieces |
 | `settings` | global Foreman settings outside the above |
 | `auth` | external authentication source and external usergroups |
@@ -89,7 +89,6 @@ Every task carries a tag, so a configuration run can be limited to one slice:
 Rules that are not obvious from the table:
 
 * `firewall.yml` is included with `deployment`, `dhcp` and `tftp`, and always opens the full set of ports the role manages, base ports included.
-* A few variables are consumed by more than one slice: `foreman_lifecycle` by `content` and `deployment`, `foreman_instance_deploy_interfaces` by `dhcp`, `tftp` and `subnets`, `foreman_default_pxe_loader` by `hostgroups`.
 
 ## Installing
 
@@ -109,25 +108,37 @@ Separate Smart Proxies and Capsules are out of scope: the install tasks cover th
 
 `foreman_deploy_networks` renders the domains and subnets, and the same entries configure Kea. Subnet and domain proxy associations are **feature gated**: a proxy that does not advertise DHCP, DNS, TFTP or HTTP Boot is not associated, because Foreman rejects a subnet pointing at a proxy without the matching feature.
 
-A containerized deployment without the `dhcp_kea` provider cannot manage reservations, so the subnets stay on Foreman's own addressing: `ipam: Internal DB` with `from_ip`/`to_ip` from `range_start`/`range_end`, and `boot_mode: Static`. Kea still hands out leases for PXE, so its pool has to be disjoint from what Foreman assigns:
+Address management follows the provider and what the proxy can do. `local` and `external` behave identically here; they only differ in where Kea runs.
 
-```yaml
-foreman_deploy_networks:
-  - name: 'Management'
-    address: '10.0.0.0/24'
-    range_start: '10.0.0.50'       # Foreman assigns these
-    range_end: '10.0.0.149'
-    dhcp_range_start: '10.0.0.150' # Kea leases these
-    dhcp_range_end: '10.0.0.200'
-```
+* `local` and `external` put the Smart Proxy in charge of reservations, so both need the `dhcp` feature and a proxy image with `modules/dhcp_kea`.
+* If the Foreman image version does not provide `modules/dhcp_kea` integration, the subnet falls back to Foreman's own addressing: `ipam: Internal DB` with `from_ip`/`to_ip` from `range_start`/`range_end`, and `boot_mode: Static`. Foreman then assigns from that range while Kea leases from the same one, this requires that the DHCP server is tolerant of static assigned IPs in it's DHCP ranges:
 
-Without `dhcp_range_*` both use `range_start`/`range_end` and the role warns, because a dynamic lease can otherwise take an address Foreman already assigned.
+  ```yaml
+  foreman_deploy_networks:
+    - name: 'Management'
+      address: '10.0.0.0/24'
+      range_start: '10.0.0.50'     # Foreman assigns these, Kea leases them
+      range_end: '10.0.0.149'
+  ```
+
+* `none` disables IPAM in Foreman: subnets get `ipam: None` and `range_start` and `range_end` are ignored. Every host has to arrive with its own address.
 
 ### PXE and HTTP Boot
 
 The role sets `pxe_loader` on every host group from `foreman_default_pxe_loader` (overridable per OS with `foreman_operating_systems[].pxe_loader`), installs the `PXEGrub2` and `PXELinux` global default templates and the matching `global_PXEGrub2`/`global_PXELinux` settings, and sets `default_pxe_item_global: 'local'` so unknown hosts fall back to local boot.
 
-UEFI PXE over TFTP needs no additional feature; that is what `Grub2 UEFI` uses. HTTP Boot is opt-in with `foreman_deploy_httpboot: true` plus a `Grub2 UEFI HTTP` loader: the firmware then fetches the loader over HTTP. It needs the `httpboot` deployment feature (foremanctl#518, unmerged), a `:http_port:` in the proxy's `settings.yml` (the feature derives its URL from that listener), and the loader in the TFTP root. The `tftp` feature already mounts the TFTP root at `/httpboot`, so the `httpboot` feature must not mount it a second time — podman rejects duplicate destinations. The role removes a stale `httpboot-volume.conf` drop-in before deploying, and the hack patches the feature task to skip its own mount. Without the feature the role warns and changes nothing.
+UEFI hosts have two boot paths, decided by the loader the host group carries:
+
+* `Grub2 UEFI` boots over TFTP and needs nothing beyond the TFTP slice: the client receives `next-server` and `grub2/grubx64.efi` from the DHCP server and fetches the loader from the TFTP root.
+* `Grub2 UEFI HTTP` boots over HTTP: the firmware receives `http://<proxy>:8000/httpboot/grub2/grubx64.efi` and fetches it from the proxy's HTTP listener, which serves the same files the TFTP root holds under the `/httpboot` URL prefix.
+
+The HTTP path needs the `httpboot` deployment feature (foremanctl#518, unmerged). It takes no CLI parameters — `--add-feature httpboot` is the whole call — so its three inputs have to be in place beforehand:
+
+* A `:http_port:` in the proxy's `settings.yml`. Foremanctl renders only `:https_port:`, and the feature derives the published URL from the HTTP listener, so without that key the firmware gets nothing on port 8000. The role checks the running proxy for it and reports when it is missing.
+* `foreman_proxy_httpboot_root_dir` pointing at the directory that holds the loaders, because that is what the feature's settings template renders as `:root_dir:` and what its task mounts into the proxy. The role warns when `foreman_deploy_tftp_root` is not the `/var/lib/tftpboot` default.
+* The loader itself, checked at `/var/lib/tftpboot/grub2/grubx64.efi`. The role reports when it is absent and points at `grub2-efi-x64`, or at the signed shim when Secure Boot stays enabled.
+
+The root is already inside the proxy when the `tftp` feature is enabled: foremanctl's base container definition mounts `foreman_proxy_tftp_root` at `/var/lib/tftpboot` in that case. Since the feature's own drop-in mounts its root at the same absolute path, the two collide on the same destination and podman refuses with "duplicate mount destination". The role therefore removes a stale `httpboot-volume.conf` drop-in and reloads systemd before deploying, and the hack's copy of the feature task skips its own mount whenever `tftp` is among the enabled features. Without the feature the role reports and changes nothing.
 
 Verified boot paths:
 
@@ -146,38 +157,72 @@ The proxy side is the `tftp` deployment feature (foremanctl#975, foremanctl >= 3
 
 The daemon stays read-only — the proxy writes the files and `in.tftpd` only serves them — which is why `tftp-server`'s default `--permissive --read-only` unit is left alone.
 
-### DHCP (Kea)
+### DHCP
 
-Kea is the only DHCP server this role supports: ISC DHCP is end-of-life and no longer ships with EL10, and there is no provider selection.
+Kea is the only DHCP server this role supports. `foreman_deploy_dhcp_provider` decides where it runs and how far the integration goes:
 
-The role renders `/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host` from `foreman_deploy_networks`: one `subnet4` per network with the first pool and the `routers`, `domain-name` and `domain-name-servers` options, an HTTP control socket, the `lease-database`/`hosts-database` and the `host_cmds`/`lease_cmds` hooks that let the Smart Proxy manage reservations. The boot chain is derived rather than configurable: `next-server` is the TFTP servername and the boot file comes from the loaders the TFTP slice publishes, chosen per client by architecture — a UEFI client (option 93 arch 6/7/9) receives grub, everyone else receives pxelinux (`PXELinux BIOS` in Foreman terms). The boot file is also sent as option 67 because EDK2's HTTP Boot client reads the URI from there and ignores the BOOTP `file` field; that option has to be set in the classes, since Kea gives subnet `option-data` precedence over client classes (host reservation > pool > subnet > shared network > class > global) while the BOOTP `file` field goes the other way round. A client asking for an address Kea did not offer gets a NAK, not silence.
+| Provider | Runs here | Proxy `dhcp` feature | Subnets |
+|---|---|---|---|
+| `local` | installed and rendered by this role | enabled against the local API | DHCP addressing when the proxy can reserve, Internal DB otherwise |
+| `external` | nothing | enabled against `foreman_deploy_dhcp_proxy_url` | as `local` |
+| `none` | nothing | not enabled | `ipam: None`, `boot_mode: Static`, no DHCP proxy |
 
-Kea opens both databases while it starts and exits when the first connection fails, so a `kea-dhcp4` drop-in waits for the PostgreSQL port (`foreman_deploy_dhcp_db_start_timeout`) and restarts the unit on failure. The same drop-in sets `TZ=UTC`: the PostgreSQL backend renders lease timestamps with `localtime_r()` and sends naive strings that the server parses in its session time zone. With a host time zone that differs from the database's, every stored `expire` is offset, the `WHERE expire = …` of each lease UPDATE misses, and reclamation as well as renewals fail with `ALLOC_ENGINE_V4_LEASE_RECLAMATION_FAILED`. The role asserts that the database session offset is zero now and in half a year.
+#### DHCP provider `local`
 
-The proxy wiring is the `dhcp` deployment feature (foremanctl#531) with the `dhcp_kea` provider (smart-proxy >= 5.1). The role derives the feature arguments from the deployment, probes `features` and the provider before using them, and warns instead of failing. Kea itself is installed and configured regardless — only the reservations depend on the feature and the provider. A proxy without the provider disables the whole DHCP module (`following providers are not available ['dhcp_kea']`), which leaves the subnets on Internal DB addressing as described above.
+`/etc/kea/kea-dhcp4.conf` on `foreman_deploy_dhcp_host`, one `subnet4` per entry in `foreman_deploy_networks`, each with the first pool and the `routers`, `domain-name` and `domain-name-servers` options. On top of that:
 
-Provider limits: Kea 3.0 or newer, no global reservations, and only the first pool of each subnet is used.
+* an HTTP control socket with basic auth, on `foreman_deploy_dhcp_api_address:18000`
+* `lease-database` and `hosts-database`, PostgreSQL by default, `memfile` optional
+* the `host_cmds` and `lease_cmds` hooks the proxy needs to manage reservations
+* a NAK, not silence, for a client asking for an address Kea did not offer
+
+#### DHCP Provider `external`
+
+Nothing is installed and no DHCP or control-socket port is opened here. `foreman_deploy_dhcp_proxy_url` has to point at the management API of that Kea with `foreman_deploy_dhcp_api_user`/`_password` holding its credentials and `foreman_deploy_dhcp_verify_ssl` set to whether the API serves TLS.
+Before the feature deploy the role makes the same `version-get` call the proxy will make, so a wrong URL or credential fails here instead of in the first host build.
+
+#### DHCP Provider `none`
+
+`tasks/configure_dhcp.yml` is skipped entirely. Foreman neither assigns nor reserves addresses and a host cannot be created without an IP. TFTP and HTTP Boot are unaffected, but will need to be configured on the external, unmanaged DHCP server.
+
+#### Proxy wiring, for `local` and `external`
+
+The `dhcp` deployment feature (foremanctl#531) plus the `dhcp_kea` provider (smart-proxy >= 5.2) is what integrates the Kea server into Foreman. The role derives the feature arguments from the deployment and probes `features` and the provider before using them, warning instead of failing.
+
+* With `local` the provisioning does not depend on the feature — only the reservations do, and the role says so when either is missing.
+* Without the feature or `modules/dhcp_kea` in the image, the proxy disables the whole module (`following providers are not available ['dhcp_kea']`), which drops `local` and `external` back to Internal DB addressing as described under [Subnets, domains and IP addressing](#subnets-domains-and-ip-addressing).
+
+#### The boot chain is derived, not configured
+
+* `next-server` is the TFTP servername; the boot file is one of the loaders the TFTP slice publishes.
+* Per client architecture from option 93: UEFI (arch 6/7/9) gets grub, everything else gets pxelinux — `PXELinux BIOS` in Foreman terms.
+* The same file is also sent as option 67, because EDK2's HTTP Boot client reads the URI from there and ignores the BOOTP `file` field.
+* Option 67 is set in the client classes rather than on the subnet: Kea ranks subnet `option-data` above classes (host reservation > pool > subnet > shared network > class > global), while the BOOTP `file` field follows the reverse order.
+
+#### Provider limits
+
+Kea 3.0 or newer, no global reservations, and only the first pool of each subnet is used.
 
 ### DNS
 
-The Smart Proxy pushes A and PTR records over RFC 2136 with the `nsupdate` provider, authenticated by an RNDC key that is already on the system. The role does not run a DNS server and opens no port for it; updates are outbound.
-
-The feature is foremanctl#532, unmerged; the role probes it, warns and changes nothing when it is absent. The record TTL is the deployment's default (86400 s), there is no CLI flag for it yet.
+The Smart Proxy pushes A and PTR records over RFC 2136 with the `nsupdate` provider, authenticated by an RNDC key that is already on the system (`foreman_deploy_dns_keyfile`). The role does not run a DNS server and opens no port for it; updates are outbound.
 
 ## Content views, composites and activation keys
 
 * Content views are created with the same name as the product they contain.
 * Newly created repositories are synchronized after creation, asynchronously.
-* Newly created composite content views are promoted to every lifecycle environment in the organization.
+* Newly created or changed composite content views are promoted to every lifecycle environment in the organization.
 * All created composites have auto-publish enabled; a playbook that tags a new version and publishes it is in `playbooks/`.
 
 Only the composites are associated with clients. The base content views stay in Library and are not promoted.
 
 ## Authentication and TLS
 
-`foreman_authentication_type` selects the external source: `none`, `ldap`, `ipa` or `ipa_with_api`. `ipa` authenticates the WebUI only; `ipa_with_api` also accepts Kerberos tickets or PAM credentials on the API, and therefore for Hammer. External usergroups are configured from `foreman_external_admin_group`, `foreman_admin_group`, `foreman_admin_group_superuser` and `foreman_admin_group_roles`.
+`foreman_authentication_type` selects the external source: `none`, `ldap`, `ipa` or `ipa_with_api`. `ipa` authenticates the WebUI only; `ipa_with_api` also accepts Kerberos tickets or PAM credentials on the API.
+External usergroups are configured from `foreman_external_admin_group`, `foreman_admin_group`, `foreman_admin_group_superuser` and `foreman_admin_group_roles`.
 
-`foreman_custom_webui_cert`, `foreman_custom_webui_key` and `foreman_custom_webui_ca_bundle` roll out a custom WebUI certificate. Katello keeps using its own internal CA for the client mTLS certificates; this changes the WebUI certificate only.
+`foreman_custom_webui_cert`, `foreman_custom_webui_key` and `foreman_custom_webui_ca_bundle` roll out a custom WebUI certificate.
+Katello keeps using its own internal CA for the client mTLS certificates; this changes the WebUI certificate only.
 
 ## Unsupported hacks (but upcoming upstream features)
 
@@ -185,8 +230,8 @@ Only the composites are associated with clients. The base content views stay in 
 
   * DNS (foremanctl#532)
   * HTTP Boot (foremanctl#518)
-  * TFTP (foremanctl#975), only on foremanctl < 3.4: it is merged, and 3.4.0 already mounts the TFTP root itself, so applying the hack there would duplicate the mount
-  * Kea DHCP (foremanctl#531), also depends on `dhcp_kea` gems in the `foreman-proxy` image
+  * TFTP (foremanctl#975), only on foremanctl < 3.4
+  * Kea DHCP (foremanctl#531), also depends on `dhcp_kea` in the `foreman-proxy` image, this is present in 5.2 and up
 
 ```yaml
 - hosts: 'foreman'
@@ -195,11 +240,10 @@ Only the composites are associated with clients. The base content views stay in 
       tasks_from: 'hacks.yml'
 ```
 
-Once a release ships those pull requests the hacks are not just unnecessary but harmful: they copy the files from the pull-request commits over what the build installed, downgrading them if the build is newer.
+> **No warranty, and you keep both pieces.** These tasks rewrite files inside the installed deployment tree: they patch `$OBSAH_DATA` (`/usr/share/foremanctl/src`), back up what they touch as `*.pre-augment`, and can leave the CLI, the proxy configuration or a running server in a state upstream does not test — including a state `foremanctl deploy` cannot undo.
+> Run them on a host you are prepared to reinstall, snapshot the VM first, and never on anything carrying workloads. `dnf reinstall foremanctl` restores the patched files, but nothing here restores the deployment state around them.
 
-> **No warranty, and you keep both pieces.** These tasks rewrite files inside the installed deployment tree: they patch `$OBSAH_DATA` (`/usr/share/foremanctl/src`), back up what they touch as `*.pre-augment`, and can leave the CLI, the proxy configuration or a running server in a state upstream does not test — including a state `foremanctl deploy` cannot undo. Run them on a host you are prepared to reinstall, snapshot the VM first, and never on anything carrying workloads. `dnf reinstall foremanctl` restores the patched files, but nothing here restores the deployment state around them.
-
-## Known issues
+## Known issues and limitations
 
 * **Password fields always change.** The Foreman modules cannot read a password back, so resources with one (operating systems, upstream repository credentials) are reported as changed on every run and may trigger follow-up actions.
 * **Host groups share one partition table.** Host groups are the combined result of activation keys, operating systems and lifecycles, so all of them get the first partition table from `foreman_partition_tables`. Set the table and its options on the OS instead:
@@ -219,7 +263,7 @@ Once a release ships those pull requests the hacks are not just unnecessary but 
         ignoredisk --only-use=sda
   ```
 * **Operating system deletion.** Every OS has to be removed through *Hosts → Operating systems* before the role can recreate them.
-* **Released proxy images have no `dhcp_kea`.** The provider exists from smart-proxy 5.2 on; on older images the DHCP feature cannot be enabled and the subnets stay on Internal DB addressing.
+* **Released proxy images have no `dhcp_kea`.** The provider ships from smart-proxy 5.2 on; on older images the DHCP feature cannot be enabled, so `local` and `external` fall back to `ipam: Internal DB` with the overlap described above. `none` is unaffected: it disables IPAM instead of relying on it.
 * **Deployment failures.** The role fails when the wrapper reports an error (non-zero exit, or a failed host in its play recap). To localise it, run `foremanctl deploy`/`satellitectl deploy` manually with the same options, read `/var/log/foremanctl` and the Quadlet units in the journal, and restart the services — a restart sometimes lets the deployment finish.
 
 ## Variables
@@ -290,21 +334,22 @@ Once a release ships those pull requests the hacks are not just unnecessary but 
 | Variable | Default | Description |
 |---|---|---|
 | `foreman_configure_deployment` | `true` | Umbrella switch for the DHCP, TFTP and DNS slices |
-| `foreman_instance_deploy_interfaces` | `[]` | Interfaces on the provisioning network; drives the Kea listen interfaces, the DHCP API address, the TFTP servername and `foreman_instance_deploy_address`. An empty list falls back to the default IPv4 address and leaves Kea in API-only mode |
+| `foreman_instance_deploy_interfaces` | `[]` | Interfaces on the provisioning network; drives the Kea listen interfaces, the DHCP API address, the TFTP servername and `foreman_instance_deploy_address`. An empty list falls back to the default IPv4 address and leaves Kea in API-only mode. Requires `foreman_deploy_dhcp_provider` != `none` |
 | `foreman_instance_deploy_address` | first address of `foreman_instance_deploy_interfaces`, else the default IPv4 address | Address the deployment advertises |
-| `foreman_default_pxe_loader` | `Grub2 UEFI HTTP` | PXE loader for every host group; override per OS with `foreman_operating_systems[].pxe_loader` |
-| `foreman_deploy_networks` | three example networks | Domains and subnets, the Kea subnets and pools, and the addresses and DNS servers handed to clients. Per network: `name`, `address`, `range_start`, `range_end`, `network_gateway`, `auth_nameserver`, `dns_primary`, `dns_secondary`, `dns_zone`, `boot_mode`, `locations`, `smart_proxy`, and optionally `dhcp_range_start`/`dhcp_range_end` to keep Kea's pool apart from Foreman's own range |
+| `foreman_default_pxe_loader` | `Grub2 UEFI` | PXE loader for every host group; override per OS with `foreman_operating_systems[].pxe_loader` |
+| `foreman_deploy_networks` | three example networks | Domains and subnets, the Kea subnets and pools, and the addresses and DNS servers handed to clients. Per network: `name`, `address`, `range_start`, `range_end`, `network_gateway`, `auth_nameserver`, `dns_primary`, `dns_secondary`, `dns_zone`, `boot_mode`, `locations`, `smart_proxy`. With `foreman_deploy_dhcp_provider: none` the ranges are unused: subnets get `ipam: None` and `boot_mode: Static` |
 | `foreman_deploy_root_pass` | `SuperSecretPassword` | Root password set on every deployed machine |
 | `foreman_partition_tables` | `[]` | Partition tables to create; the first one is used by all host groups |
 | `foreman_operating_systems` | one CentOS 7 example | Operating systems to provision: `name`, `major_version`, `arch`, `os_family`, `partitions`, `root_pass`, `parameters`, `kickstart`, `kickstart_repo` or `path`, and `pxe_loader` |
 
-### DHCP (Kea)
+### DHCP
 
 | Variable | Default | Description |
 |---|---|---|
-| `foreman_deploy_dhcp` | `foreman_configure_deployment` | Maintain Kea and wire the proxy |
+| `foreman_deploy_dhcp_provider` | `local` | `local` installs and renders Kea here and wires the proxy's `dhcp` feature against it; `external` provisions nothing and wires the proxy against an existing Kea API; `none` integrates no DHCP at all and turns the subnets static (`ipam: None`, `boot_mode: Static`, no DHCP proxy) |
+| `foreman_deploy_dhcp` | `foreman_configure_deployment` | Maintain the local Kea and wire the proxy; only used with `foreman_deploy_dhcp_provider: local` |
 | `foreman_deploy_dhcp_host` | this host | System the Kea server is installed on |
-| `foreman_deploy_dhcp_api_address` | `foreman_instance_deploy_address` | Address the HTTP control socket binds to and the proxy uses |
+| `foreman_deploy_dhcp_api_address` | `foreman_instance_deploy_address` | Address the local control socket binds to; unused with `external` |
 | `foreman_deploy_dhcp_api_port` | `18000` | Control socket port; 8000 stays with the proxy's HTTP listener |
 | `foreman_deploy_dhcp_api_user` | `kea` | Control socket user |
 | `foreman_deploy_dhcp_api_password` | `changeme` | Control socket password |
@@ -324,7 +369,7 @@ Once a release ships those pull requests the hacks are not just unnecessary but 
 | `foreman_deploy_dhcp_db_reconnect_wait_time` | `2000` | Milliseconds between those attempts |
 | `foreman_deploy_postgresql_secret` | `postgresql-admin-password` | Podman secret the deployment mounts into the PostgreSQL container |
 | `foreman_deploy_postgresql_secret_host` | `inventory_hostname` | Host the secret exists on |
-| `foreman_deploy_dhcp_proxy_url` | Kea API URL | Value passed to the `dhcp` feature |
+| `foreman_deploy_dhcp_proxy_url` | the local API for `local`, empty for `external` | Value passed to the `dhcp` feature; with `external` this is the management API of the running Kea |
 | `foreman_deploy_dhcp_verify_ssl` | `false` | TLS verification for that connection |
 | `foreman_deploy_dhcp_http_timeout` | `5` | HTTP timeout for that connection |
 

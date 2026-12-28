@@ -1,7 +1,7 @@
 ---
 # Lab hack: DHCP with the Kea provider (foremanctl#531). The foremanctl side is
 # complete after this, but the Smart Proxy image must also ship modules/dhcp_kea
-# (smart-proxy >= 5.1 / develop), which verify.yml checks.
+# (smart-proxy >= 5.2 / develop), which verify.yml checks.
 - name: 'Set the DHCP hack sources'
   ansible.builtin.set_fact:
     foreman_hack_commit: '1e7038f13091c38cb5902c3f93e05a90f9b3ede9'

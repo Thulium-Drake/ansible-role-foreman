@@ -90,10 +90,11 @@
     ],
     "subnet4": [
 {% for network in foreman_deploy_networks %}
-{# Foreman's Internal DB IPAM hands out range_start..range_end while Kea serves
-   the clients the proxy cannot reserve; dhcp_range_* keeps the two apart. #}
-{% set pool_start = network['dhcp_range_start'] | default(network['range_start']) %}
-{% set pool_end = network['dhcp_range_end'] | default(network['range_end']) %}
+{# Kea leases range_start..range_end, the same range Foreman hands out when it
+   cannot write reservations. Reservations are the only thing that keeps the two
+   apart, which is why the proxy side of this slice matters. #}
+{% set pool_start = network['range_start'] %}
+{% set pool_end = network['range_end'] %}
       {
         "id": {{ loop.index }},
         "subnet": {{ (network['address'] | ansible.utils.ipaddr('network/prefix')) | to_json }},

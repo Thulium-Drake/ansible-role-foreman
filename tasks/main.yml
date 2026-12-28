@@ -78,6 +78,7 @@
       - foreman_server_type in foreman_supported_server_types
       - foreman_download_policy in foreman_supported_download_policies
       - foreman_http_proxy_policy in foreman_supported_http_proxy_policies
+      - foreman_deploy_dhcp_provider in foreman_supported_dhcp_providers
       - foreman_authentication_type == 'none' or foreman_authentication_type in foreman_authentication_task_files
   tags: 'always'
 
@@ -123,14 +124,23 @@
   when: foreman_http_proxy_policy != 'none'
   tags: ['content']
 
-- name: 'Set sync timeout for downloading content'
+- name: 'Set Default Download Policies'
   theforeman.foreman.setting:
     username: "{{ foreman_admin_user }}"
     password: "{{ foreman_admin_password }}"
     server_url: "{{ foreman_url }}"
     validate_certs: "{{ foreman_validate_certs }}"
-    name: 'sync_connect_timeout_v2'
-    value: "{{ foreman_sync_timeout }}"
+    name: "{{ foreman_setting['name'] }}"
+    value: "{{ foreman_setting['value'] }}"
+  loop:
+    - name: 'default_download_policy'
+      value: "{{ foreman_download_policy }}"
+    - name: 'default_proxy_download_policy'
+      value: "{{ foreman_smartproxy_download_policy }}"
+    - name: 'sync_connect_timeout_v2'
+      value: "{{ foreman_sync_timeout }}"
+  loop_control:
+    loop_var: 'foreman_setting'
   tags: ['content']
 
 - name: 'Ensure daily sync plan'
@@ -202,12 +212,28 @@
   when: foreman_configure_deployment | bool
   tags: ['deployment']
   block:
+    # Without DHCP integration nothing here allocates addresses, so say what the
+    # operator has to provide instead of leaving it to the first failed host build.
+    - name: 'Report the disabled DHCP integration'
+      ansible.builtin.debug:
+        msg: >-
+          foreman_deploy_dhcp_provider is none: no DHCP server is installed or
+          configured here and the Smart Proxy gets no dhcp feature, so the subnets
+          get ipam None with boot_mode Static. Give every host its address before
+          creating it, and put the reservation plus the boot settings into the DHCP
+          server before it boots. This host still publishes the loaders: UEFI
+          {{ foreman_deploy_tftp_uefi_boot_file }}, BIOS
+          {{ foreman_deploy_tftp_bios_boot_file }}.
+      when: foreman_deploy_dhcp_provider == 'none'
+
     - name: 'Configure Kea DHCP'
       ansible.builtin.include_tasks:
         file: 'configure_dhcp.yml'
         apply:
           tags: ['deployment', 'dhcp']
-      when: foreman_deploy_dhcp | bool
+      when:
+        - foreman_deploy_dhcp | bool
+        - foreman_deploy_dhcp_provider != 'none'
       tags: ['deployment', 'dhcp']
 
     - name: 'Configure TFTP'
@@ -271,26 +297,6 @@
         name: 'name_generator_type'
         value: 'MAC-based'
       tags: ['deployment', 'os']
-
-- name: 'Set Default Download Policies'
-  theforeman.foreman.setting:
-    username: "{{ foreman_admin_user }}"
-    password: "{{ foreman_admin_password }}"
-    server_url: "{{ foreman_url }}"
-    validate_certs: "{{ foreman_validate_certs }}"
-    name: 'default_download_policy'
-    value: "{{ foreman_download_policy }}"
-  tags: ['content']
-
-- name: 'Set Smartproxy Default Download Policies'
-  theforeman.foreman.setting:
-    username: "{{ foreman_admin_user }}"
-    password: "{{ foreman_admin_password }}"
-    server_url: "{{ foreman_url }}"
-    validate_certs: "{{ foreman_validate_certs }}"
-    name: 'default_proxy_download_policy'
-    value: "{{ foreman_smartproxy_download_policy }}"
-  tags: ['content']
 
 - name: 'Configure External authentication'
   when: foreman_authentication_type != 'none'
