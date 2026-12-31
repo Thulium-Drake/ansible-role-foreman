@@ -111,7 +111,7 @@ Separate Smart Proxies and Capsules are out of scope: the install tasks cover th
 Address management follows the provider and what the proxy can do. `local` and `external` behave identically here; they only differ in where Kea runs.
 
 * `local` and `external` put the Smart Proxy in charge of reservations, so both need the `dhcp` feature and a proxy image with `modules/dhcp_kea`.
-* If the Foreman image version does not provide `modules/dhcp_kea` integration, the subnet falls back to Foreman's own addressing: `ipam: Internal DB` with `from_ip`/`to_ip` from `range_start`/`range_end`, and `boot_mode: Static`. Foreman then assigns from that range while Kea leases from the same one, this requires that the DHCP server is tolerant of static assigned IPs in it's DHCP ranges:
+* If the Foreman image version does not provide `modules/dhcp_kea` integration, the subnet falls back to Foreman's own addressing: `ipam: Internal DB` with `from_ip`/`to_ip` from `range_start`/`range_end`, and `boot_mode: Static`. Foreman then assigns from that range while Kea leases from the same one, which requires the DHCP server to tolerate statically assigned IPs inside its DHCP ranges:
 
   ```yaml
   foreman_deploy_networks:
@@ -147,7 +147,7 @@ Verified boot paths:
 | Proxmox VE | UEFI | `Grub2 UEFI HTTP` with `foreman_deploy_httpboot: true` | works with `e1000` NICs on the default `i440fx` machine type, or with `virtio` NICs on `q35` |
 | Proxmox VE | BIOS | `PXELinux BIOS` | Kernel comes over TFTP instead of HTTP (might be a bit slower and tricky across firewalls) |
 
-HyperV was not tested in this configuration. Host Discovery, iPXE and/or Secure Boot is not supported in this role.
+Hyper-V was not tested in this configuration. Host Discovery, iPXE and Secure Boot are not supported by this role.
 
 ### TFTP
 
@@ -176,20 +176,52 @@ Kea is the only DHCP server this role supports. `foreman_deploy_dhcp_provider` d
 * the `host_cmds` and `lease_cmds` hooks the proxy needs to manage reservations
 * a NAK, not silence, for a client asking for an address Kea did not offer
 
-#### DHCP Provider `external`
+#### DHCP provider `external`
 
 Nothing is installed and no DHCP or control-socket port is opened here. `foreman_deploy_dhcp_proxy_url` has to point at the management API of that Kea with `foreman_deploy_dhcp_api_user`/`_password` holding its credentials and `foreman_deploy_dhcp_verify_ssl` set to whether the API serves TLS.
 Before the feature deploy the role makes the same `version-get` call the proxy will make, so a wrong URL or credential fails here instead of in the first host build.
 
-#### DHCP Provider `none`
+#### DHCP provider `none`
 
-`tasks/configure_dhcp.yml` is skipped entirely. Foreman neither assigns nor reserves addresses and a host cannot be created without an IP. TFTP and HTTP Boot are unaffected, but will need to be configured on the external, unmanaged DHCP server.
+`tasks/configure_dhcp.yml` is skipped entirely. Foreman neither assigns nor reserves addresses and a host cannot be created without an IP. TFTP and HTTP Boot are unaffected, but the boot settings have to be configured on the external, unmanaged DHCP server — see [Settings for an unmanaged DHCP server](#settings-for-an-unmanaged-dhcp-server).
 
-#### Proxy wiring, for `local` and `external`
+#### Settings for an unmanaged DHCP server
+
+An unmanaged server is any DHCP server that carries no `dhcp` feature in Foreman: always the `none` provider, and any server the `external` provider cannot wire (anything without the Kea management API). The role installs nothing for it and opens no DHCP port (`firewall.yml` gates on `local`), so the following has to be in place on that server. The values are the ones `templates/dhcp4.conf.j2` would otherwise render.
+
+| Client | What the server has to send | Source |
+|---|---|---|
+| every client | `next-server` (option 66, or the BOOTP `siaddr` field) pointing at the TFTP host | `foreman_deploy_tftp_servername`, default `foreman_instance_deploy_address` |
+| BIOS (option 93 not a UEFI value) | boot file `pxelinux.0` over TFTP | `foreman_deploy_tftp_bios_boot_file` |
+| UEFI (option 93 = `0x0006`, `0x0007` or `0x0009`) | boot file `grub2/grubx64.efi` over TFTP, or the HTTP Boot URL below | `foreman_deploy_tftp_uefi_boot_file` |
+| HTTP Boot (option 60 `HTTPClient`) | boot file `http://<tftp host>:8000/httpboot/grub2/grubx64.efi` | built from `foreman_deploy_tftp_servername` and `foreman_deploy_tftp_uefi_boot_file` |
+| every client | `routers`, `domain-name`, `domain-name-servers` | `network_gateway`, `dns_zone`, `dns_primary`/`dns_secondary` |
+
+Rules that are not obvious from the table:
+
+* **The boot file is chosen by architecture on the DHCP server.** With `boot_mode: Static`, Foreman's DHCP orchestration never fires, so no DHCP record is written and no `pxe_loader` reaches that server; a single hard-coded `filename` would only ever serve one firmware class.
+* **`pxe_loader` still decides what Foreman serves.** It maps to the template kind (`PXE_KINDS`: every `Grub2 …` loader to `PXEGrub2`), so keep `Grub2 UEFI HTTP` — or `Grub2 UEFI` — on the host group or OS, or the proxy hands out `PXELinux` configs grub cannot read. The two loaders differ only in the boot file Foreman would push into a DHCP reservation, never in the templates.
+* **Enforcing `Grub2 UEFI HTTP` therefore happens entirely in the unmanaged DHCP server.** Send one of the two URLs that exist on the proxy, as option 67 and as the file field:
+
+  | URL | Source |
+  |---|---|
+  | `http://<tftp host>:8000/httpboot/grub2/grubx64.efi` | the shared loader this role publishes, and what `templates/dhcp4.conf.j2` sends |
+  | `http://<tftp host>:8000/httpboot/host-config/<mac>/grub2/boot.efi` | the per-host directory the proxy fills for a host in build mode (`<mac>` lowercased, `:` replaced by `-`), and what Foreman itself writes into a reservation when the proxy reports the `bootloader_universe` TFTP capability |
+
+  Both boot: grub looks for `grub.cfg-01-<mac>` next to the loader it was started from, and the proxy writes that file into `grub2/` and into `host-config/<mac>/grub2/`. This needs the `httpboot` feature deployed (`foreman_deploy_httpboot: true`) — without it nothing serves `/httpboot` on 8000.
+* **Set the file field and option 67 in the order your server ranks them.** EDK2's HTTP Boot client reads the URI from option 67 and ignores the BOOTP `file` field, while PXE clients follow the `file` field. Kea ranks subnet `option-data` above client classes but the `file` field the other way round, which is why the template keeps `next-server` and the BIOS file on the subnet and sets option 67 inside the classes. A server with a different precedence needs the split adjusted, not copied.
+* **Nothing reserves addresses.** With `none` the subnets are `ipam: None` and Foreman neither assigns nor checks a host's IP, so either add a reservation per host in that DHCP server, or keep the assigned addresses outside the pool that server leases from. `range_start`/`range_end` are not rendered anywhere in this mode.
+* **HTTP Boot needs two things beyond the boot URL**: `foreman_deploy_httpboot: true` on this side, since the proxy serves the files under `/httpboot`, and 8000/tcp reachable from the clients — the role already opens that port for the proxy's HTTP listener.
+* **DNS is unaffected by the DHCP choice.** The proxy still pushes A and PTR records to the server named in `foreman_deploy_dns_server`, so the addresses the DHCP server hands out have to match what the hosts get at creation.
+
+A run with the `deployment` tag reports the disabled integration together with the two loader paths the role still publishes into `foreman_deploy_tftp_root` (see [TFTP](#tftp)).
+
+#### Proxy wiring for `local` and `external`
 
 The `dhcp` deployment feature (foremanctl#531) plus the `dhcp_kea` provider (smart-proxy >= 5.2) is what integrates the Kea server into Foreman. The role derives the feature arguments from the deployment and probes `features` and the provider before using them, warning instead of failing.
 
 * With `local` the provisioning does not depend on the feature — only the reservations do, and the role says so when either is missing.
+* An `external` Kea counts as managed for this purpose: the proxy writes `next-server`, the boot file and the per-architecture classes into it through the feature, so nothing is configured by hand. A server the feature does not reach is the unmanaged case above.
 * Without the feature or `modules/dhcp_kea` in the image, the proxy disables the whole module (`following providers are not available ['dhcp_kea']`), which drops `local` and `external` back to Internal DB addressing as described under [Subnets, domains and IP addressing](#subnets-domains-and-ip-addressing).
 
 #### The boot chain is derived, not configured
@@ -316,6 +348,8 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 |---|---|---|
 | `foreman_http_proxy_policy` | `none` | `none` or `global_default_http_proxy` |
 | `foreman_http_proxy_url` | `''` | Proxy URL, for example `http://proxy.example.com:3128` |
+| `foreman_http_proxy_username` | `''` | Username for an authenticating proxy; empty sends no credentials |
+| `foreman_http_proxy_password` | `''` | Password for that user |
 | `foreman_http_proxy_exceptions` | `['*.example.com']` | Hosts that bypass the proxy |
 
 ### Content
@@ -337,13 +371,13 @@ Katello keeps using its own internal CA for the client mTLS certificates; this c
 | Variable | Default | Description |
 |---|---|---|
 | `foreman_configure_deployment` | `true` | Umbrella switch for the DHCP, TFTP and DNS slices |
-| `foreman_instance_deploy_interfaces` | `[]` | Interfaces on the provisioning network; drives the Kea listen interfaces, the DHCP API address, the TFTP servername and `foreman_instance_deploy_address`. An empty list falls back to the default IPv4 address and leaves Kea in API-only mode. Requires `foreman_deploy_dhcp_provider` != `none` |
+| `foreman_instance_deploy_interfaces` | `[]` | Interfaces on the provisioning network; drives the Kea listen interfaces, the DHCP API address, the TFTP servername and `foreman_instance_deploy_address`. An empty list falls back to the default IPv4 address and leaves Kea in API-only mode; unused with `foreman_deploy_dhcp_provider: none` |
 | `foreman_instance_deploy_address` | first address of `foreman_instance_deploy_interfaces`, else the default IPv4 address | Address the deployment advertises |
 | `foreman_default_pxe_loader` | `Grub2 UEFI` | PXE loader for every host group; override per OS with `foreman_operating_systems[].pxe_loader` |
 | `foreman_deploy_networks` | three example networks | Domains and subnets, the Kea subnets and pools, and the addresses and DNS servers handed to clients. Per network: `name`, `address`, `range_start`, `range_end`, `network_gateway`, `auth_nameserver`, `dns_primary`, `dns_secondary`, `dns_zone`, `boot_mode`, `locations`, `smart_proxy`. With `foreman_deploy_dhcp_provider: none` the ranges are unused: subnets get `ipam: None` and `boot_mode: Static` |
 | `foreman_deploy_root_pass` | `SuperSecretPassword` | Root password set on every deployed machine |
 | `foreman_partition_tables` | `[]` | Partition tables to create; the first one is used by all host groups |
-| `foreman_operating_systems` | one CentOS 7 example | Operating systems to provision: `name`, `major_version`, `arch`, `os_family`, `partitions`, `root_pass`, `parameters`, `kickstart`, `kickstart_repo` or `path`, and `pxe_loader` |
+| `foreman_operating_systems` | one CentOS 7 example | Operating systems to provision: `name`, `major_version`, `minor_version`, `arch`, `os_family`, `partitions`, `root_pass`, `parameters`, `kickstart`, `kickstart_repo` or `path`, and `pxe_loader` |
 
 ### DHCP
 

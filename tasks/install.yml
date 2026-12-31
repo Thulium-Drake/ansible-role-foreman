@@ -7,7 +7,7 @@
   ansible.builtin.include_tasks: 'install_prep_satellite.yml'
   when: foreman_server_type == 'satellite'
 
-- name: 'Open the firewall'
+- name: 'Configure the firewall'
   ansible.builtin.include_tasks: 'firewall.yml'
 
 - name: 'Install the containerized deployment'
